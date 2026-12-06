@@ -432,6 +432,10 @@ public final class RelocViewModel: ObservableObject {
                 CLLocationCoordinate2D(latitude: cachedReal.latitude, longitude: cachedReal.longitude)
             )
         }
+        // Trigger an initial real-GPS lookup on launch so the map immediately centers on the user's current position.
+        if self.interruptedSession == nil {
+            self.coreLocation.requestAndStart()
+        }
         self.keepAlive.setBackgroundIndicatorEnabled(self.backgroundLocationIndicatorEnabled)
 
         LocationRefreshPresenter.shared.onGuideClosed = { [weak self] in
@@ -2788,6 +2792,7 @@ public final class RelocViewModel: ObservableObject {
                 pendingCameraFocus = toMapCoordinate(
                     CLLocationCoordinate2D(latitude: real.latitude, longitude: real.longitude)
                 )
+                coreLocation.stop()
             }
         }
         // Post-stop recovery check: wait until `locationd` delivers a fresh internal (non-accessory) fix.
