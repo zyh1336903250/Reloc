@@ -268,6 +268,7 @@ public final class RelocViewModel: ObservableObject {
     private var mfiSigner: RLMFiSigner?
     private var session: AccessoryLocationSession?
     private var lastKnownRealLocation: TargetLocation?
+    private var didAutoCenterOnRealLocation: Bool = false
     private var lastPersistedRealLocation: TargetLocation?
     private let networkPathMonitor = NWPathMonitor()
     private let networkPathQueue = DispatchQueue(label: "com.reloc.netpath", qos: .utility)
@@ -425,6 +426,12 @@ public final class RelocViewModel: ObservableObject {
         self.mfiSigner = store.loadBundledMFiSigner()
         self.lastKnownRealLocation = store.loadCachedRealLocation()
         self.lastPersistedRealLocation = self.lastKnownRealLocation
+        if let cachedReal = self.lastKnownRealLocation, self.interruptedSession == nil {
+            self.targetLocation = cachedReal
+            self.pendingCameraFocus = self.toMapCoordinate(
+                CLLocationCoordinate2D(latitude: cachedReal.latitude, longitude: cachedReal.longitude)
+            )
+        }
         self.keepAlive.setBackgroundIndicatorEnabled(self.backgroundLocationIndicatorEnabled)
 
         LocationRefreshPresenter.shared.onGuideClosed = { [weak self] in
@@ -1655,6 +1662,7 @@ public final class RelocViewModel: ObservableObject {
         address: String? = nil,
         resolveAltitude: Bool = false
     ) {
+        didAutoCenterOnRealLocation = true
         if snapshot.isRunning {
             // Keep active reported location unchanged until user taps "更新到此位置".
             pendingLocation = wgsLoc
@@ -2772,6 +2780,14 @@ public final class RelocViewModel: ObservableObject {
             if shouldPersist {
                 lastPersistedRealLocation = real
                 store.saveCachedRealLocation(real)
+            }
+            if !didAutoCenterOnRealLocation && !snapshot.isRunning && pendingLocation == nil && !isFuzzyModeEnabled {
+                didAutoCenterOnRealLocation = true
+                targetLocation = real
+                reverseGeocode(wgsLocation: real)
+                pendingCameraFocus = toMapCoordinate(
+                    CLLocationCoordinate2D(latitude: real.latitude, longitude: real.longitude)
+                )
             }
         }
         // Post-stop recovery check: wait until `locationd` delivers a fresh internal (non-accessory) fix.
