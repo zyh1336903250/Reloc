@@ -46,7 +46,7 @@
 "settings.gcj02" = "Mainland China GCJ-02 Offset";
 "settings.micro_jitter" = "Micro-Jitter (±0.6m GPS Drift)";
 "settings.dynamic_island.title" = "Dynamic Island Indicator";
-"settings.dynamic_island.on_hint" = "Shows blue location pill in Dynamic Island / status bar";
+"settings.dynamic_island.on_hint" = "Shows background location and a yellow warning if simulated location is lost";
 "settings.dynamic_island.off_ready" = "Hidden (silent background location active)";
 "settings.dynamic_island.off_need_always" = "Requires Location permission set to \"Always\" to hide";
 "settings.background_mode.title" = "Background Mode";
@@ -90,6 +90,7 @@
 "map.status.auth_refresh" = "Authenticated · Refresh Needed";
 "map.status.auth_waking" = "Authenticated · Subscribing…";
 "map.status.connecting" = "Starting Location…";
+"map.status.unavailable" = "Simulated Location Unavailable";
 "map.status.idle" = "Ready · Pick a Point";
 
 "map.altitude.resolving" = "Elevation…";

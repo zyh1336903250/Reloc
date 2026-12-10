@@ -48,6 +48,11 @@ public final class RelocViewModel: ObservableObject {
         didSet {
             store.backgroundLocationIndicatorEnabled = backgroundLocationIndicatorEnabled
             keepAlive.setBackgroundIndicatorEnabled(backgroundLocationIndicatorEnabled)
+            if backgroundLocationIndicatorEnabled {
+                updateLocationLiveActivity(allowStart: true)
+            } else if #available(iOS 16.2, *) {
+                LocationLiveActivity.shared.finish()
+            }
         }
     }
     @Published public var appearanceMode: AppAppearanceMode {
@@ -57,6 +62,7 @@ public final class RelocViewModel: ObservableObject {
         didSet {
             store.appLanguage = appLanguage
             Self.applyLayoutDirection(isRTL: appLanguage.isRTL)
+            updateLocationLiveActivity()
             if !isCurrentInspectedFavorite {
                 reverseGeocode(wgsLocation: inspectedLocation)
             }
@@ -254,7 +260,11 @@ public final class RelocViewModel: ObservableObject {
     @Published public var snapshot = SessionSnapshot()
     @Published public var injectionPhase: InjectionPhase = .idle
     @Published public var isAccessoryLocationConfirmed = false
-    @Published public var needsLocationServiceRefresh = false
+    @Published public var needsLocationServiceRefresh = false {
+        didSet {
+            if needsLocationServiceRefresh != oldValue { updateLocationLiveActivity() }
+        }
+    }
     @Published public var isLocationRefreshGuideActive = false
     @Published public var isRestoringRealLocation = false
     @Published public var needsRestoreLocationRefresh = false
@@ -272,6 +282,7 @@ public final class RelocViewModel: ObservableObject {
     private let networkPathQueue = DispatchQueue(label: "com.reloc.netpath", qos: .utility)
     private var lastNetworkSatisfied: Bool?
     private var isAppInForeground = true
+    private var hasConfirmedLiveLocation = false
     private var pendingBackgroundSnapshot: SessionSnapshot?
     private var pendingBackgroundTrajectoryProgress: TrajectoryProgress?
     private var pendingBackgroundJoystickProgress: JoystickProgress?
@@ -401,6 +412,9 @@ public final class RelocViewModel: ObservableObject {
         self.lastKnownRealLocation = store.loadCachedRealLocation()
         self.lastPersistedRealLocation = self.lastKnownRealLocation
         self.keepAlive.setBackgroundIndicatorEnabled(self.backgroundLocationIndicatorEnabled)
+        if #available(iOS 16.2, *) {
+            _ = LocationLiveActivity.shared
+        }
 
         LocationRefreshPresenter.shared.onGuideClosed = { [weak self] in
             self?.handleRefreshGuideClosed()
@@ -475,6 +489,13 @@ public final class RelocViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateLocationLiveActivity(allowStart: true)
+            }
+            .store(in: &cancellables)
+
         self.coreLocation.$authorizationStatus
             .removeDuplicates()
             .receive(on: RunLoop.main)
@@ -484,6 +505,7 @@ public final class RelocViewModel: ObservableObject {
                     self.locationAuthorizationStatus = status
                 }
                 self.isLocationReducedAccuracy = self.coreLocation.isReducedAccuracy
+                self.updateLocationLiveActivity()
                 self.handleCoreLocationAuthChangeForRestore(status)
             }
             .store(in: &cancellables)
@@ -1564,6 +1586,7 @@ public final class RelocViewModel: ObservableObject {
         let wasConfirmed = isAccessoryLocationConfirmed
         targetLocation = pending
         pendingLocation = nil
+        hasConfirmedLiveLocation = false
         isAccessoryLocationConfirmed = false
         consecutiveLockLossCount = 0
         resetDeadReckoningTracker()
@@ -2108,6 +2131,7 @@ public final class RelocViewModel: ObservableObject {
                     }
 
                     if !snap.isRunning {
+                        self.finishLocationLiveActivity(failed: snap.lastError != nil)
                         self.session = nil
                         self.pendingBackgroundSnapshot = nil
                         self.pendingBackgroundTrajectoryProgress = nil
@@ -2202,12 +2226,18 @@ public final class RelocViewModel: ObservableObject {
         )
         newSession.setFallbackRealLocation(lastKnownRealLocation)
         self.session = newSession
-        snapshot.isRunning = true
+        finishLocationLiveActivity()
+        var startingSnapshot = SessionSnapshot()
+        startingSnapshot.mode = mode
+        startingSnapshot.isRunning = true
+        snapshot = startingSnapshot
+        updateLocationLiveActivity(allowStart: true)
         newSession.start(configuration: config, mfiSigner: mfiSigner)
     }
 
     public func stopAndRestore() {
         cancelTriggerTasks()
+        finishLocationLiveActivity()
         let activeSession = session
         session = nil
         pendingBackgroundSnapshot = nil
@@ -2801,6 +2831,33 @@ public final class RelocViewModel: ObservableObject {
         } else {
             injectionPhase = .connecting
         }
+        updateLocationLiveActivity()
+    }
+
+    private func updateLocationLiveActivity(allowStart: Bool = false) {
+        guard #available(iOS 16.2, *), snapshot.isRunning, snapshot.mode == .send else { return }
+        let locationConfirmed = isAccessoryLocationConfirmed
+        if locationConfirmed { hasConfirmedLiveLocation = true }
+        guard backgroundLocationIndicatorEnabled else { return }
+
+        let activity = LocationLiveActivity.shared
+        let permissionDenied = locationAuthorizationStatus == .denied || locationAuthorizationStatus == .restricted
+        if permissionDenied {
+            activity.show(.unavailable, allowStart: allowStart)
+        } else if locationConfirmed {
+            activity.show(.active, allowStart: allowStart)
+        } else if needsLocationServiceRefresh || hasConfirmedLiveLocation || snapshot.lastError != nil {
+            activity.show(.unavailable, allowStart: allowStart)
+        } else {
+            activity.show(.acquiring, allowStart: allowStart)
+        }
+    }
+
+    private func finishLocationLiveActivity(failed: Bool = false) {
+        hasConfirmedLiveLocation = false
+        if #available(iOS 16.2, *) {
+            LocationLiveActivity.shared.finish(failed: failed && backgroundLocationIndicatorEnabled)
+        }
     }
 
     /// Launches a floating PiP countdown guide and jumps straight to iOS Location Services Settings
@@ -3164,6 +3221,7 @@ public final class RelocViewModel: ObservableObject {
     private func stopSessionForImmediateSwitch() async {
         guard snapshot.isRunning else { return }
         cancelTriggerTasks()
+        finishLocationLiveActivity()
         if isLocationRefreshGuideActive || isRestoreRefreshGuideActive {
             isLocationRefreshGuideActive = false
             isRestoreRefreshGuideActive = false
@@ -3288,6 +3346,7 @@ public final class RelocViewModel: ObservableObject {
     /// - `reloc://favorite?id=...&name=...&refresh=0|1`
     /// - `reloc://stop?refresh=0|1`
     /// - `reloc://refresh`
+    /// - `reloc://status`
     public func handleIncomingURL(_ url: URL) {
         if url.isFileURL {
             Task { @MainActor [weak self] in
@@ -3297,6 +3356,10 @@ public final class RelocViewModel: ObservableObject {
         }
         guard url.scheme?.lowercased() == "reloc" else { return }
         let action = (url.host ?? "").lowercased()
+        if action == "status" {
+            selectedTab = 0
+            return
+        }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let queryItems = components?.queryItems ?? []
         func param(_ key: String) -> String? {

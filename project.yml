@@ -29,6 +29,7 @@ targets:
     platform: iOS
     sources:
       - path: Reloc/Core
+      - path: Reloc/Shared
       - path: Reloc/UI
       - path: Reloc/Resources
         excludes:
@@ -41,8 +42,8 @@ targets:
       path: Reloc/Info.plist
       properties:
         CFBundleDisplayName: Reloc
-        CFBundleShortVersionString: "1.0.7"
-        CFBundleVersion: "8"
+        CFBundleShortVersionString: "1.0.8"
+        CFBundleVersion: "11"
         LSRequiresIPhoneOS: true
         LSSupportsOpeningDocumentsInPlace: false
         UIFileSharingEnabled: false
@@ -60,6 +61,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSLocationWhenInUseUsageDescription: Used during location injection to keep Reloc running in the background and trigger system Location Services subscription.
         NSLocationAlwaysAndWhenInUseUsageDescription: Used during location injection to keep Reloc active in the background and prevent system suspension from dropping the simulated location.
+        NSSupportsLiveActivities: true
         UIBackgroundModes:
           - location
           - audio
@@ -102,3 +104,25 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
       - sdk: AppIntents.framework
+      - target: RelocLocationWidget
+  RelocLocationWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: RelocLocationWidget/RelocLocationWidget.swift
+      - path: Reloc/Shared/LocationActivityAttributes.swift
+    info:
+      path: RelocLocationWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Reloc
+        CFBundleShortVersionString: "1.0.8"
+        CFBundleVersion: "11"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.reloc.ios.location-widget
+        IPHONEOS_DEPLOYMENT_TARGET: "16.2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic

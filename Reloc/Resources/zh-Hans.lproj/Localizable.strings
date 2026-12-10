@@ -46,7 +46,7 @@
 "settings.gcj02" = "中国大陆地图 GCJ-02 纠偏";
 "settings.micro_jitter" = "自然微漂移（±0.6m GPS 抖动）";
 "settings.dynamic_island.title" = "灵动岛后台提示";
-"settings.dynamic_island.on_hint" = "后台运行时在灵动岛 / 状态栏显示蓝色定位提示";
+"settings.dynamic_island.on_hint" = "显示后台定位，模拟定位失效时在灵动岛显示黄色警示";
 "settings.dynamic_island.off_ready" = "已关闭灵动岛提示（静默后台定位运行）";
 "settings.dynamic_island.off_need_always" = "需将定位权限设为「始终」才能彻底隐藏灵动岛提示";
 "settings.background_mode.title" = "后台运行方式";
@@ -90,6 +90,7 @@
 "map.status.auth_refresh" = "已鉴权 · 待刷新订阅";
 "map.status.auth_waking" = "已鉴权 · 唤醒订阅中…";
 "map.status.connecting" = "正在启动定位…";
+"map.status.unavailable" = "模拟定位已失效";
 "map.status.idle" = "就绪 · 选点后开始";
 
 "map.altitude.resolving" = "海拔解析中…";

@@ -46,7 +46,7 @@
 "settings.gcj02" = "中国本土 GCJ-02 座標補正";
 "settings.micro_jitter" = "微小ゆらぎ（±0.6m GPSドリフト）";
 "settings.dynamic_island.title" = "Dynamic Island 位置表示";
-"settings.dynamic_island.on_hint" = "バックグラウンド時にDynamic Island／ステータスバーへ表示";
+"settings.dynamic_island.on_hint" = "バックグラウンドの位置情報を表示し、模擬位置情報が使えなくなると黄色で警告";
 "settings.dynamic_island.off_ready" = "非表示（サイレントバックグラウンド位置情報で動作）";
 "settings.dynamic_island.off_need_always" = "完全に非表示にするには位置情報権限を「常に」にしてください";
 "settings.background_mode.title" = "バックグラウンド動作";
@@ -90,6 +90,7 @@
 "map.status.auth_refresh" = "認証済み · 更新が必要";
 "map.status.auth_waking" = "認証済み · 購読中…";
 "map.status.connecting" = "位置情報を開始中…";
+"map.status.unavailable" = "模擬位置情報を利用できません";
 "map.status.idle" = "待機中 · 地点を選択";
 
 "map.altitude.resolving" = "標高取得中…";

@@ -46,7 +46,7 @@
 "settings.gcj02" = "إزاحة GCJ-02 للصين البرية";
 "settings.micro_jitter" = "الاهتزاز الدقيق (±0.6 متر انجراف GPS)";
 "settings.dynamic_island.title" = "مؤشر الجزيرة الديناميكية";
-"settings.dynamic_island.on_hint" = "يعرض شريط الموقع الأزرق في الجزيرة الديناميكية / شريط الحالة";
+"settings.dynamic_island.on_hint" = "يعرض الموقع في الخلفية وينبّه باللون الأصفر عند فقدان الموقع المحاكى";
 "settings.dynamic_island.off_ready" = "مخفي (موقع الخلفية الصامت نشط)";
 "settings.dynamic_island.off_need_always" = "يتطلب ضبط صلاحية الموقع على \"دائمًا\" للإخفاء";
 "settings.background_mode.title" = "وضع الخلفية";
@@ -90,6 +90,7 @@
 "map.status.auth_refresh" = "تمت المصادقة · يلزم التحديث";
 "map.status.auth_waking" = "تمت المصادقة · جارٍ الاشتراك…";
 "map.status.connecting" = "جارٍ بدء الموقع…";
+"map.status.unavailable" = "الموقع المحاكى غير متاح";
 "map.status.idle" = "جاهز · اختر نقطة";
 
 "map.altitude.resolving" = "جارٍ حساب الارتفاع…";

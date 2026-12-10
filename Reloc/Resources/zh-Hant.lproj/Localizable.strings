@@ -46,7 +46,7 @@
 "settings.gcj02" = "中國大陸地圖 GCJ-02 糾偏";
 "settings.micro_jitter" = "自然微漂移（±0.6m GPS 抖動）";
 "settings.dynamic_island.title" = "動態島背景提示";
-"settings.dynamic_island.on_hint" = "背景執行時在動態島 / 狀態列顯示藍色定位提示";
+"settings.dynamic_island.on_hint" = "顯示背景定位，模擬定位失效時在動態島顯示黃色警示";
 "settings.dynamic_island.off_ready" = "已隱藏動態島提示（靜默背景定位執行中）";
 "settings.dynamic_island.off_need_always" = "需將定位權限設為「永遠」才能徹底隱藏動態島提示";
 "settings.background_mode.title" = "背景執行模式";
@@ -90,6 +90,7 @@
 "map.status.auth_refresh" = "已驗證 · 待重新整理訂閱";
 "map.status.auth_waking" = "已驗證 · 喚醒訂閱中…";
 "map.status.connecting" = "正在啟動定位…";
+"map.status.unavailable" = "模擬定位已失效";
 "map.status.idle" = "就緒 · 選點後開始";
 
 "map.altitude.resolving" = "海拔解析中…";

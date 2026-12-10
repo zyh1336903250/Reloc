@@ -1,0 +1,108 @@
+import ActivityKit
+import UIKit
+
+@available(iOS 16.2, *)
+@MainActor
+final class LocationLiveActivity {
+    static let shared = LocationLiveActivity()
+
+    typealias ContentState = LocationActivityAttributes.ContentState
+
+    @MainActor
+    private final class WarningBackgroundTask {
+        var identifier: UIBackgroundTaskIdentifier = .invalid
+
+        func end() {
+            guard identifier != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(identifier)
+            identifier = .invalid
+        }
+    }
+
+    private var activity: Activity<LocationActivityAttributes>?
+    private var lastState: ContentState?
+    private var pendingOperation: Task<Void, Never>?
+    private var failureDismissal: Task<Void, Never>?
+    private var failureBackgroundTask: WarningBackgroundTask?
+
+    private init() {
+        // Activities from a previous process can't represent a session in this process.
+        let previousActivities = Activity<LocationActivityAttributes>.activities
+        enqueue {
+            for activity in previousActivities {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+    }
+
+    func show(_ status: ContentState.Status, allowStart: Bool = false) {
+        guard activity != nil || allowStart else { return }
+        let statusText: String
+        switch status {
+        case .acquiring: statusText = L10n.tr("map.status.connecting")
+        case .active: statusText = L10n.tr("map.live.confirmed.title")
+        case .unavailable: statusText = L10n.tr("map.status.unavailable")
+        }
+        let state = ContentState(status: status, statusText: statusText)
+        // Background updates can be sparse even when the device still uses the simulated location.
+        let content = ActivityContent(state: state, staleDate: nil)
+
+        if let activity {
+            guard activity.activityState != .dismissed, activity.activityState != .ended,
+                  state != lastState else { return }
+            enqueue { await activity.update(content) }
+        } else {
+            guard allowStart, UIApplication.shared.applicationState != .background,
+                  ActivityAuthorizationInfo().areActivitiesEnabled,
+                  let newActivity = try? Activity.request(
+                    attributes: LocationActivityAttributes(), content: content, pushType: nil
+                  ) else { return }
+            activity = newActivity
+        }
+        lastState = state
+    }
+
+    func finish(failed: Bool = false) {
+        if failed, let activity, activity.activityState != .dismissed, activity.activityState != .ended {
+            guard failureDismissal == nil else { return }
+            show(.unavailable)
+            // Keep the warning visible briefly after a terminal error stops background location.
+            let backgroundTask = WarningBackgroundTask()
+            backgroundTask.identifier = UIApplication.shared.beginBackgroundTask(withName: "Reloc.LocationWarning") { [weak self, weak backgroundTask] in
+                MainActor.assumeIsolated {
+                    guard let backgroundTask else { return }
+                    backgroundTask.end()
+                    if self?.failureBackgroundTask === backgroundTask { self?.finish() }
+                }
+            }
+            failureBackgroundTask = backgroundTask
+            failureDismissal = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.finish()
+            }
+            return
+        }
+
+        failureDismissal?.cancel()
+        failureDismissal = nil
+        let finishedActivity = activity
+        let backgroundTask = failureBackgroundTask
+        activity = nil
+        lastState = nil
+        failureBackgroundTask = nil
+        guard finishedActivity != nil || backgroundTask != nil else { return }
+        enqueue {
+            await finishedActivity?.end(nil, dismissalPolicy: .immediate)
+            backgroundTask?.end()
+        }
+    }
+
+    private func enqueue(_ operation: @escaping @MainActor () async -> Void) {
+        let previousOperation = pendingOperation
+        pendingOperation = Task {
+            await previousOperation?.value
+            await operation()
+        }
+    }
+}
