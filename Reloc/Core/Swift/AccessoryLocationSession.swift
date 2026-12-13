@@ -832,15 +832,28 @@ public final class AccessoryLocationSession {
                             onJoystickProgress?(step.progress)
                         } else {
                             target = locationBox.get()
-                            if effectiveStationaryJitter {
-                                target = CoordinateTransform.applyMicroJitter(to: target)
-                            }
                         }
+
+                        stateLock.lock()
+                        let cachedReal = fallbackRealLocation
+                        stateLock.unlock()
+                        let isDistantTarget: Bool = {
+                            guard let real = cachedReal else { return false }
+                            return RouteGeometry.distanceMeters(
+                                lat1: real.latitude,
+                                lon1: real.longitude,
+                                lat2: target.latitude,
+                                lon2: target.longitude
+                            ) > 15_000.0
+                        }()
+                        let useSmoothFixedJitter = (trajectoryDriver == nil && joystickDriver == nil && effectiveStationaryJitter)
 
                         var frame = telemetrySynthesizer.synthesize(
                             for: target,
                             confirmed: confirmed,
-                            microJitterEnabled: jitter
+                            microJitterEnabled: jitter,
+                            highAuthority: !confirmed || burstActive || isDistantTarget,
+                            applySmoothStationaryJitter: useSmoothFixedJitter
                         )
 
                         stateLock.lock()
