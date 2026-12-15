@@ -293,6 +293,7 @@ public final class RelocViewModel: ObservableObject {
     private var isAppInForeground = true
     private var hasConfirmedLiveLocation = false
     private var pendingBackgroundSnapshot: SessionSnapshot?
+    private var nextActivityCheck: ContinuousClock.Instant = .now
     private var pendingBackgroundTrajectoryProgress: TrajectoryProgress?
     private var pendingBackgroundJoystickProgress: JoystickProgress?
     private var routePlanningTask: Task<Void, Never>?
@@ -555,16 +556,37 @@ public final class RelocViewModel: ObservableObject {
         }
     }
 
+    @MainActor
+    private final class RefreshCompletion {
+        private var task: BGTask?
+
+        init(_ task: BGTask) { self.task = task }
+
+        func finish(success: Bool) {
+            guard let task else { return }
+            self.task = nil
+            task.expirationHandler = nil
+            task.setTaskCompleted(success: success)
+        }
+    }
+
     func registerSessionRefresh() {
         guard !refreshRegistered else { return }
         refreshRegistered = BGTaskScheduler.shared.register(
             forTaskWithIdentifier: refreshIdentifier, using: .main
         ) { [weak self] task in
             MainActor.assumeIsolated {
-                // Only inspect in-memory state and signal the existing worker.
-                // No connection or location fix is awaited on the launch queue.
+                let completion = RefreshCompletion(task)
+                task.expirationHandler = {
+                    Task { @MainActor in completion.finish(success: false) }
+                }
                 self?.refreshRunningSession()
-                task.setTaskCompleted(success: true)
+                Task { @MainActor in
+                    if #available(iOS 16.2, *) {
+                        await LocationLiveActivity.shared.waitForPendingUpdates()
+                    }
+                    completion.finish(success: true)
+                }
             }
         }
     }
@@ -2178,6 +2200,11 @@ public final class RelocViewModel: ObservableObject {
                         self.updateInjectionPhase()
                     } else {
                         self.pendingBackgroundSnapshot = snap
+                        // Reconcile missed writes without publishing every packet to SwiftUI.
+                        if ContinuousClock.now >= self.nextActivityCheck {
+                            self.nextActivityCheck = .now.advanced(by: .seconds(30))
+                            self.updateLocationLiveActivity()
+                        }
                     }
 
                     if !snap.isRunning {

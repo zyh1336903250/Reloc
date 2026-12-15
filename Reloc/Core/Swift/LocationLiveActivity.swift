@@ -9,7 +9,7 @@ final class LocationLiveActivity {
     typealias ContentState = LocationActivityAttributes.ContentState
 
     @MainActor
-    private final class WarningBackgroundTask {
+    private final class ActivityBackgroundTask {
         var identifier: UIBackgroundTaskIdentifier = .invalid
 
         func end() {
@@ -21,10 +21,10 @@ final class LocationLiveActivity {
 
     private var activity: Activity<LocationActivityAttributes>?
     private var startedAt: ContinuousClock.Instant?
-    private var lastState: ContentState?
+    private var queuedState: ContentState?
     private var pendingOperation: Task<Void, Never>?
     private var failureDismissal: Task<Void, Never>?
-    private var failureBackgroundTask: WarningBackgroundTask?
+    private var failureBackgroundTask: ActivityBackgroundTask?
 
     private init() {
         // Activities from a previous process can't represent a session in this process.
@@ -65,8 +65,24 @@ final class LocationLiveActivity {
 
         if let activity {
             guard activity.activityState != .dismissed, activity.activityState != .ended,
-                  state != lastState else { return }
-            enqueue { await activity.update(content) }
+                  state != (queuedState ?? activity.content.state) else { return }
+            queuedState = state
+            // Keep the process runnable between a location callback and the async write.
+            let lease = ActivityBackgroundTask()
+            lease.identifier = UIApplication.shared.beginBackgroundTask(withName: "Reloc.ActivityUpdate") { [weak lease] in
+                MainActor.assumeIsolated { lease?.end() }
+            }
+            enqueue { [weak self] in
+                defer { lease.end() }
+                // A newer status or a different session may have superseded this write.
+                guard let self, self.activity?.id == activity.id, self.queuedState == state else { return }
+                if activity.content.state != state {
+                    await activity.update(content)
+                }
+                if self.activity?.id == activity.id, self.queuedState == state {
+                    self.queuedState = nil
+                }
+            }
         } else {
             guard allowStart, UIApplication.shared.applicationState != .background,
                   ActivityAuthorizationInfo().areActivitiesEnabled,
@@ -76,7 +92,6 @@ final class LocationLiveActivity {
             activity = newActivity
             startedAt = .now
         }
-        lastState = state
     }
 
     func finish(failed: Bool = false) {
@@ -84,7 +99,7 @@ final class LocationLiveActivity {
             guard failureDismissal == nil else { return }
             show(.unavailable)
             // Keep the warning visible briefly after a terminal error stops background location.
-            let backgroundTask = WarningBackgroundTask()
+            let backgroundTask = ActivityBackgroundTask()
             backgroundTask.identifier = UIApplication.shared.beginBackgroundTask(withName: "Reloc.LocationWarning") { [weak self, weak backgroundTask] in
                 MainActor.assumeIsolated {
                     guard let backgroundTask else { return }
@@ -107,13 +122,17 @@ final class LocationLiveActivity {
         let backgroundTask = failureBackgroundTask
         activity = nil
         startedAt = nil
-        lastState = nil
+        queuedState = nil
         failureBackgroundTask = nil
         guard finishedActivity != nil || backgroundTask != nil else { return }
         enqueue {
             await finishedActivity?.end(nil, dismissalPolicy: .immediate)
             backgroundTask?.end()
         }
+    }
+
+    func waitForPendingUpdates() async {
+        await pendingOperation?.value
     }
 
     private func enqueue(_ operation: @escaping @MainActor () async -> Void) {
