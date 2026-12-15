@@ -406,7 +406,7 @@
 "proxy_rules.copy" = "Copy Rules";
 "proxy_rules.copied" = "Copied to Clipboard";
 "proxy_rules.export_file" = "Export Module / Plugin File";
-"proxy_rules.warning.footer" = "Only blocks gs-loc.apple.com and gs-loc-cn.apple.com. Do NOT blanket-block ls.apple.com, or Apple Maps tiles, search, and road routing will stop working.";
+"proxy_rules.warning.footer" = "Blocks gs-loc.apple.com, gs-loc-cn.apple.com, and their subdomains. Do NOT blanket-block ls.apple.com, or Apple Maps tiles, search, and road routing will stop working.";
 
 /* Places Search, Grouping & Full Editor */
 "places.search.placeholder" = "Search saved places, groups, or routes";

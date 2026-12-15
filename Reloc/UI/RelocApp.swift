@@ -6,6 +6,7 @@ struct RelocApp: App {
     @ObservedObject private var viewModel = RelocViewModel.shared
 
     init() {
+        viewModel.registerSessionRefresh()
         RelocAppShortcuts.updateAppShortcutParameters()
         RelocViewModel.applyLayoutDirection(isRTL: RelocViewModel.shared.appLanguage.isRTL)
     }

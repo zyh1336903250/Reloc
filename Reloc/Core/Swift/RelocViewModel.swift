@@ -1,3 +1,4 @@
+import BackgroundTasks
 import Combine
 import CoreLocation
 import Foundation
@@ -275,7 +276,15 @@ public final class RelocViewModel: ObservableObject {
     @Published public var alertMessage: String?
 
     private var mfiSigner: RLMFiSigner?
-    private var session: AccessoryLocationSession?
+    private var session: AccessoryLocationSession? {
+        didSet {
+            if session == nil, refreshRegistered {
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: refreshIdentifier)
+            }
+        }
+    }
+    private let refreshIdentifier = "dev.reloc.ios.session-refresh"
+    private var refreshRegistered = false
     private var lastKnownRealLocation: TargetLocation?
     private var lastPersistedRealLocation: TargetLocation?
     private let networkPathMonitor = NWPathMonitor()
@@ -348,7 +357,7 @@ public final class RelocViewModel: ObservableObject {
 
     /// True when the inspected pre-start target is > 15 km from the device's known real location.
     public var isInspectedLocationDistant: Bool {
-        (distanceFromRealLocationMeters ?? 0) > 15_000.0
+        (distanceFromRealLocationMeters ?? 0) > AccessoryLocationSession.longDistanceThresholdMeters
     }
 
     /// True when the active target is > 15 km from the device's last known real location,
@@ -362,7 +371,7 @@ public final class RelocViewModel: ObservableObject {
             lat2: expected.latitude,
             lon2: expected.longitude
         )
-        return dist > 15_000.0
+        return dist > AccessoryLocationSession.longDistanceThresholdMeters
     }
 
     /// Effective PiP refresh countdown seconds (honoring Auto distant escalation or user override).
@@ -479,6 +488,7 @@ public final class RelocViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.isAppInForeground = false
+                self?.scheduleSessionRefresh()
             }
             .store(in: &cancellables)
 
@@ -543,6 +553,47 @@ public final class RelocViewModel: ObservableObject {
             self.store.routeSpeedMps = routeSpeed
             self.store.joystickSpeedMps = joySpeed
         }
+    }
+
+    func registerSessionRefresh() {
+        guard !refreshRegistered else { return }
+        refreshRegistered = BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: refreshIdentifier, using: .main
+        ) { [weak self] task in
+            MainActor.assumeIsolated {
+                // Only inspect in-memory state and signal the existing worker.
+                // No connection or location fix is awaited on the launch queue.
+                self?.refreshRunningSession()
+                task.setTaskCompleted(success: true)
+            }
+        }
+    }
+
+    private func scheduleSessionRefresh() {
+        guard refreshRegistered, session != nil, snapshot.isRunning, snapshot.mode == .send,
+              UIApplication.shared.backgroundRefreshStatus == .available else { return }
+        let request = BGAppRefreshTaskRequest(identifier: refreshIdentifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            appendEvent(ProtocolEvent(name: "background_refresh_schedule_failed",
+                                      detail: error.localizedDescription, isError: true))
+        }
+    }
+
+    private func refreshRunningSession() {
+        // A cold launch has no live transport. Never resume a saved session here.
+        guard let session, snapshot.isRunning, snapshot.mode == .send else { return }
+        scheduleSessionRefresh()
+        if let pending = pendingBackgroundSnapshot {
+            pendingBackgroundSnapshot = nil
+            snapshot = pending
+        }
+        let wake = !isLocationRefreshGuideActive && session.wakePendingRetry()
+        updateInjectionPhase()
+        appendEvent(ProtocolEvent(name: "background_refresh",
+                                  detail: "{\"wake_reconnect\":\(wake),\"confirmed\":\(isAccessoryLocationConfirmed)}"))
     }
 
     private func handleAppEnteredForeground() {
@@ -1583,7 +1634,6 @@ public final class RelocViewModel: ObservableObject {
 
     public func applyPendingLocationUpdate() {
         guard let pending = pendingLocation else { return }
-        let wasConfirmed = isAccessoryLocationConfirmed
         targetLocation = pending
         pendingLocation = nil
         hasConfirmedLiveLocation = false
@@ -1592,7 +1642,7 @@ public final class RelocViewModel: ObservableObject {
         resetDeadReckoningTracker()
         needsLocationServiceRefresh = false
         lastAutoReconnectAt = 0
-        session?.notifyLocationUpdated(resetKalman: wasConfirmed, burstSeconds: 10.0)
+        session?.notifyLocationUpdated()
         recordRecent(name: selectedPlaceName, subtitle: selectedPlaceAddress, location: targetLocation)
         persistRecoveryRecord()
         if snapshot.isRunning {
@@ -2233,6 +2283,7 @@ public final class RelocViewModel: ObservableObject {
         snapshot = startingSnapshot
         updateLocationLiveActivity(allowStart: true)
         newSession.start(configuration: config, mfiSigner: mfiSigner)
+        if !isAppInForeground { scheduleSessionRefresh() }
     }
 
     public func stopAndRestore() {

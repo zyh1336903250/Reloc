@@ -79,12 +79,15 @@ public final class AccessoryLocationSession {
     public typealias EventCallback = @Sendable (ProtocolEvent) -> Void
     public typealias SnapshotCallback = @Sendable (SessionSnapshot) -> Void
 
+    static let longDistanceThresholdMeters = 15_000.0
+
     public let id: UUID
     private let queue = DispatchQueue(label: "com.reloc.session", qos: .userInitiated)
     private let stateLock = NSLock()
     private let sleepCondition = NSCondition()
     private var cancelled = false
     private var wakeReconnectRequested = false
+    private var waitingForReconnect = false
     private var runGeneration: UInt64 = 0
     private var activeLink: IAP2Link?
     private var activeSocket: RLStreamSocket?
@@ -92,8 +95,6 @@ public final class AccessoryLocationSession {
     private var coreLocationConfirmed = false
     private var microJitterEnabled = false
     private var fastBurstUntil: TimeInterval = 0
-    private var pendingKalmanReset = false
-    private var burstMotionPacketsRemaining = 0
     private var pendingReconnectReason: String?
     private var fallbackRealLocation: TargetLocation?
     private var telemetrySynthesizer = NMEATelemetrySynthesizer()
@@ -267,15 +268,10 @@ public final class AccessoryLocationSession {
         sock?.nudge()
     }
 
-    /// Wakes the streaming loop immediately on coordinate change, optionally emitting a brief
-    /// void-fix pulse and micro-motion burst to reset `locationd`'s Kalman filter.
-    public func notifyLocationUpdated(resetKalman: Bool = true, burstSeconds: TimeInterval = 10.0) {
+    /// Wakes the stream to send the new coordinates at the next allowed interval.
+    public func notifyLocationUpdated(burstSeconds: TimeInterval = 12.0) {
         stateLock.lock()
         coreLocationConfirmed = false
-        if resetKalman {
-            pendingKalmanReset = true
-            burstMotionPacketsRemaining = max(burstMotionPacketsRemaining, 2)
-        }
         fastBurstUntil = max(fastBurstUntil, Self.monotonicNow + burstSeconds)
         let sock = activeSocket
         stateLock.unlock()
@@ -295,6 +291,17 @@ public final class AccessoryLocationSession {
     /// Interrupts any exponential reconnect backoff immediately (e.g. when returning to foreground).
     public func wakeForImmediateReconnect() {
         wakeBackoffSleep()
+    }
+
+    // A published link snapshot may still describe the previous transport.
+    // Only interrupt an actual wait, never the next retry on a healthy link.
+    func wakePendingRetry() -> Bool {
+        sleepCondition.lock()
+        defer { sleepCondition.unlock() }
+        guard waitingForReconnect, !wakeReconnectRequested else { return false }
+        wakeReconnectRequested = true
+        sleepCondition.broadcast()
+        return true
     }
 
     private func wakeBackoffSleep() {
@@ -320,11 +327,10 @@ public final class AccessoryLocationSession {
         return !confirmed && now < burstDeadline
     }
 
-    private func isConfirmedAndJitter() -> (confirmed: Bool, jitter: Bool) {
+    private func telemetryInputs() -> (confirmed: Bool, jitter: Bool, realLocation: TargetLocation?) {
         stateLock.lock()
-        let result = (coreLocationConfirmed, microJitterEnabled)
-        stateLock.unlock()
-        return result
+        defer { stateLock.unlock() }
+        return (coreLocationConfirmed, microJitterEnabled, fallbackRealLocation)
     }
 
     /// Verifies a local virtual endpoint through a real iAP2 SYN exchange, without pairing.
@@ -504,8 +510,6 @@ public final class AccessoryLocationSession {
     private func resetCancellation() {
         stateLock.lock()
         cancelled = false
-        pendingKalmanReset = false
-        burstMotionPacketsRemaining = 0
         pendingReconnectReason = nil
         runGeneration &+= 1
         stateLock.unlock()
@@ -550,6 +554,8 @@ public final class AccessoryLocationSession {
         }
         sleepCondition.lock()
         defer { sleepCondition.unlock() }
+        waitingForReconnect = true
+        defer { waitingForReconnect = false }
         while !isCancelled() && !wakeReconnectRequested {
             if Date() >= targetDate { break }
             _ = sleepCondition.wait(until: targetDate)
@@ -582,8 +588,6 @@ public final class AccessoryLocationSession {
         activeLink = link
         activeSocket = socket
         coreLocationConfirmed = false
-        pendingKalmanReset = false
-        burstMotionPacketsRemaining = 0
         stateLock.unlock()
 
         defer {
@@ -615,13 +619,7 @@ public final class AccessoryLocationSession {
             while !isCancelled() {
                 if let reconnectReason = consumeReconnectReason() {
                     if snapshot.authenticated {
-                        if !activeSentences.isEmpty {
-                            let voidMap = NMEAGenerator.voidLocationSentences()
-                            let voidOutgoing = activeSentences.sorted().compactMap { voidMap[$0] }
-                            if !voidOutgoing.isEmpty, let voidMsg = try? NMEAGenerator.locationMessage(sentences: voidOutgoing) {
-                                link.sendBestEffort(voidMsg, timeout: 0.2)
-                            }
-                        }
+                        // Reset the transport directly so the last transmitted fix stays valid.
                         link.sendReset()
                         emitEvent("iap2_link_reset_sent", details: ["reason": reconnectReason])
                         Thread.sleep(forTimeInterval: 0.05)
@@ -646,28 +644,21 @@ public final class AccessoryLocationSession {
                 } else if configuration.mode == .send,
                           !activeSentences.isEmpty {
                     let burstActive = isFastBurstActive(now: now)
-                    stateLock.lock()
-                    let hasKalmanReset = pendingKalmanReset
-                    stateLock.unlock()
-                    if hasKalmanReset {
-                        pollSlice = 0.01
+                    let effectiveInterval: TimeInterval
+                    if let joy = joystickDriver {
+                        effectiveInterval = joy.isActivelyMoving() ? min(configuration.intervalSeconds, 0.5) : min(configuration.intervalSeconds, 1.0)
+                    } else if trajectoryDriver != nil {
+                        effectiveInterval = min(configuration.intervalSeconds, 1.0)
                     } else {
-                        let effectiveInterval: TimeInterval
-                        if let joy = joystickDriver {
-                            effectiveInterval = joy.isActivelyMoving() ? min(configuration.intervalSeconds, 0.5) : min(configuration.intervalSeconds, 1.0)
-                        } else if trajectoryDriver != nil {
-                            effectiveInterval = min(configuration.intervalSeconds, 1.0)
-                        } else {
-                            effectiveInterval = configuration.intervalSeconds
-                        }
-                        let nextDue = activeSentences.map { id -> TimeInterval in
-                            let last = lastSent[id] ?? -.infinity
-                            let minReq = minIntervals[id] ?? 0.25
-                            let required = burstActive ? max(0.25, minReq) : max(effectiveInterval, minReq)
-                            return last.isFinite ? (last + required) : now
-                        }.min() ?? (now + 1.0)
-                        pollSlice = min(2.0, max(0.01, nextDue - now))
+                        effectiveInterval = configuration.intervalSeconds
                     }
+                    let nextDue = activeSentences.map { id -> TimeInterval in
+                        let last = lastSent[id] ?? -.infinity
+                        let minReq = minIntervals[id] ?? 0.25
+                        let required = burstActive ? max(0.25, minReq) : max(effectiveInterval, minReq)
+                        return last.isFinite ? (last + required) : now
+                    }.min() ?? (now + 1.0)
+                    pollSlice = min(2.0, max(0.01, nextDue - now))
                 } else {
                     pollSlice = 1.0
                 }
@@ -738,10 +729,6 @@ public final class AccessoryLocationSession {
                             minIntervalsMsLog["\(sid)"] = Int(ms)
                         }
                         lastSent.removeAll()
-                        stateLock.lock()
-                        pendingKalmanReset = false
-                        burstMotionPacketsRemaining = 0
-                        stateLock.unlock()
                         triggerFastBurst(seconds: 15.0)
                         snapshot.activeSentences = activeSentences.sorted()
                         onSnapshot(snapshot)
@@ -773,22 +760,6 @@ public final class AccessoryLocationSession {
                    snapshot.authenticated,
                    !activeSentences.isEmpty,
                    !isCancelled() {
-                    stateLock.lock()
-                    let shouldResetKalman = pendingKalmanReset
-                    pendingKalmanReset = false
-                    stateLock.unlock()
-
-                    if shouldResetKalman {
-                        lastSent.removeAll()
-                        let voidMap = NMEAGenerator.voidLocationSentences()
-                        let voidOutgoing = activeSentences.sorted().compactMap { voidMap[$0] }
-                        if !voidOutgoing.isEmpty, let voidMsg = try? NMEAGenerator.locationMessage(sentences: voidOutgoing) {
-                            try link.send(voidMsg)
-                            emitEvent("kalman_reset_void_sent")
-                            Thread.sleep(forTimeInterval: 0.05)
-                        }
-                    }
-
                     let tickNow = Self.monotonicNow
                     let burstActive = isFastBurstActive(now: tickNow)
                     let effectiveInterval: TimeInterval
@@ -806,12 +777,12 @@ public final class AccessoryLocationSession {
                         return tickNow - last >= required
                     }
                     if !due.isEmpty {
-                        let (confirmed, jitter) = isConfirmedAndJitter()
+                        let (confirmed, jitter, realLocation) = telemetryInputs()
                         // Only apply stationary micro-jitter after CoreLocation confirms lock:
                         // applying ±0.6m random hops at 4 Hz during unconfirmed fastBurst creates
                         // unphysical 4–5 m/s jumps while claiming speedKnots = 0.0.
                         let effectiveStationaryJitter = confirmed && jitter
-                        var target: TargetLocation
+                        let target: TargetLocation
                         if let driver = trajectoryDriver {
                             let step = driver.advance(toMonotonicTime: tickNow, stationaryJitter: effectiveStationaryJitter)
                             target = step.location
@@ -832,25 +803,23 @@ public final class AccessoryLocationSession {
                             onJoystickProgress?(step.progress)
                         } else {
                             target = locationBox.get()
-                            if effectiveStationaryJitter {
-                                target = CoordinateTransform.applyMicroJitter(to: target)
-                            }
                         }
 
-                        var frame = telemetrySynthesizer.synthesize(
+                        let isDistant = realLocation.map { real in
+                            RouteGeometry.distanceMeters(
+                                lat1: real.latitude,
+                                lon1: real.longitude,
+                                lat2: target.latitude,
+                                lon2: target.longitude
+                            ) > Self.longDistanceThresholdMeters
+                        } ?? false
+                        let frame = telemetrySynthesizer.synthesize(
                             for: target,
                             confirmed: confirmed,
-                            microJitterEnabled: jitter
+                            microJitterEnabled: jitter,
+                            highConfidence: isDistant,
+                            smoothStationaryDrift: trajectoryDriver == nil && joystickDriver == nil
                         )
-
-                        stateLock.lock()
-                        if burstMotionPacketsRemaining > 0 {
-                            burstMotionPacketsRemaining -= 1
-                            if frame.location.speedKnots < 0.4 {
-                                frame.location.speedKnots = 0.4
-                            }
-                        }
-                        stateLock.unlock()
 
                         let sentenceMap = try NMEAGenerator.locationSentences(
                             for: frame.location,

@@ -406,7 +406,7 @@
 "proxy_rules.copy" = "一键复制规则";
 "proxy_rules.copied" = "已复制到剪贴板";
 "proxy_rules.export_file" = "导出模块 / 插件文件";
-"proxy_rules.warning.footer" = "仅屏蔽 gs-loc.apple.com 与 gs-loc-cn.apple.com。请勿整段屏蔽 ls.apple.com，否则会导致 Apple 地图底图、地点搜索与道路规划失效。";
+"proxy_rules.warning.footer" = "仅屏蔽 gs-loc.apple.com、gs-loc-cn.apple.com 及其子域名。请勿整段屏蔽 ls.apple.com，否则会导致 Apple 地图底图、地点搜索与道路规划失效。";
 
 /* 收藏搜索、分组与完整编辑 */
 "places.search.placeholder" = "搜索收藏、分组或路线";

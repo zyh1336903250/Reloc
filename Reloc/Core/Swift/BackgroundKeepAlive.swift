@@ -205,7 +205,6 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         if !inBackground {
             invalidateBackgroundActivitySession()
         }
-        startBackgroundActivitySessionIfAvailable()
         startBackgroundLocation(forceRestart: false)
         if isLocationUpdating {
             locationManager.startUpdatingLocation()
@@ -213,9 +212,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         emitStatus("keepalive_refreshed")
     }
 
-    /// Enables or disables the system Dynamic Island / status bar background location indicator.
-    /// When disabled, avoids holding `CLBackgroundActivitySession` (which forces the blue pill on iOS 17+)
-    /// and sets `showsBackgroundLocationIndicator = false` (fully hidden when Always permission is granted).
+    /// Changes the indicator preference. When In Use authorization still needs the background session.
     public func setBackgroundIndicatorEnabled(_ enabled: Bool) {
         guard showsBackgroundIndicator != enabled else { return }
         showsBackgroundIndicator = enabled
@@ -227,12 +224,11 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
             return
         }
         locationManager.showsBackgroundLocationIndicator = enabled
-        if enabled {
+        if shouldHoldBackgroundActivitySession {
             startBackgroundActivitySessionIfAvailable()
         } else {
             invalidateBackgroundActivitySession()
-            let status = locationManager.authorizationStatus
-            if status == .authorizedAlways || status == .authorizedWhenInUse {
+            if locationManager.authorizationStatus == .authorizedAlways {
                 locationManager.allowsBackgroundLocationUpdates = true
                 locationManager.pausesLocationUpdatesAutomatically = false
                 locationManager.showsBackgroundLocationIndicator = false
@@ -245,8 +241,16 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     // MARK: - Background Location Keep-Alive
 
+    private var shouldHoldBackgroundActivitySession: Bool {
+        switch locationManager.authorizationStatus {
+        case .authorizedWhenInUse: return true
+        case .authorizedAlways: return showsBackgroundIndicator
+        default: return false
+        }
+    }
+
     private func startBackgroundActivitySessionIfAvailable() {
-        guard showsBackgroundIndicator else {
+        guard shouldHoldBackgroundActivitySession else {
             invalidateBackgroundActivitySession()
             return
         }
@@ -264,11 +268,13 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     private func startBackgroundLocation(forceRestart: Bool = false) {
         let status = locationManager.authorizationStatus
-        if status == .notDetermined {
-            locationManager.requestAlwaysAuthorization()
-        } else if status == .authorizedWhenInUse, !hasRequestedAlwaysUpgrade {
-            hasRequestedAlwaysUpgrade = true
-            locationManager.requestAlwaysAuthorization()
+        if UIApplication.shared.applicationState != .background {
+            if status == .notDetermined {
+                locationManager.requestAlwaysAuthorization()
+            } else if status == .authorizedWhenInUse, !hasRequestedAlwaysUpgrade {
+                hasRequestedAlwaysUpgrade = true
+                locationManager.requestAlwaysAuthorization()
+            }
         }
 
         if forceRestart {
@@ -278,6 +284,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         }
 
         guard status == .authorizedWhenInUse || status == .authorizedAlways else {
+            invalidateBackgroundActivitySession()
             return
         }
 

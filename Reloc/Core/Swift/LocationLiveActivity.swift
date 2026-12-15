@@ -20,6 +20,7 @@ final class LocationLiveActivity {
     }
 
     private var activity: Activity<LocationActivityAttributes>?
+    private var startedAt: ContinuousClock.Instant?
     private var lastState: ContentState?
     private var pendingOperation: Task<Void, Never>?
     private var failureDismissal: Task<Void, Never>?
@@ -36,6 +37,21 @@ final class LocationLiveActivity {
     }
 
     func show(_ status: ContentState.Status, allowStart: Bool = false) {
+        // iOS ends an activity after eight hours and may subsequently remove
+        // it from the Lock Screen before the app returns to the foreground.
+        if let current = activity {
+            let phase = current.activityState
+            let expired = startedAt.map { $0.duration(to: .now) >= .seconds(8 * 3600) } ?? false
+            if phase == .ended || (phase == .dismissed && expired) {
+                guard allowStart, UIApplication.shared.applicationState == .active,
+                      failureDismissal == nil else { return }
+                finish()
+            } else if phase == .dismissed {
+                // Respect an early dismissal for the rest of this session.
+                startedAt = nil
+                return
+            }
+        }
         guard activity != nil || allowStart else { return }
         let statusText: String
         switch status {
@@ -58,6 +74,7 @@ final class LocationLiveActivity {
                     attributes: LocationActivityAttributes(), content: content, pushType: nil
                   ) else { return }
             activity = newActivity
+            startedAt = .now
         }
         lastState = state
     }
@@ -89,6 +106,7 @@ final class LocationLiveActivity {
         let finishedActivity = activity
         let backgroundTask = failureBackgroundTask
         activity = nil
+        startedAt = nil
         lastState = nil
         failureBackgroundTask = nil
         guard finishedActivity != nil || backgroundTask != nil else { return }

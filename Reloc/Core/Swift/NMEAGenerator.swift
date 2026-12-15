@@ -260,6 +260,8 @@ public struct NMEATelemetrySynthesizer: Sendable {
     private var ticksUntilSatelliteStep: Int
     private var ticksUntilHdopStep: Int
     private var ticksUntilGeoidStep: Int
+    private var stationaryAnchor: TargetLocation?
+    private var stationaryDrift = (north: 0.0, east: 0.0, altitude: 0.0)
 
     public init() {
         self.satellites = Int.random(in: 10...12)
@@ -280,9 +282,16 @@ public struct NMEATelemetrySynthesizer: Sendable {
     public mutating func synthesize(
         for rawLocation: TargetLocation,
         confirmed: Bool,
-        microJitterEnabled: Bool
+        microJitterEnabled: Bool,
+        highConfidence: Bool = false,
+        smoothStationaryDrift: Bool = false
     ) -> Frame {
         var loc = rawLocation
+        if confirmed, microJitterEnabled, smoothStationaryDrift, rawLocation.speedKnots <= 0.01 {
+            loc = applyStationaryDrift(to: rawLocation)
+        } else {
+            stationaryAnchor = nil
+        }
 
         // 1. Geoid separation: physically anchored to EGM96(lat, lon) with imperceptible ±0.1 m slow drift.
         let baseGeoid = NMEAGenerator.estimatedGeoidSeparation(
@@ -300,10 +309,13 @@ public struct NMEATelemetrySynthesizer: Sendable {
         }
         let geoidSeparation = baseGeoid + (confirmed ? geoidJitterMeters : 0.0)
 
-        // 2. Satellites & HDOP: keep high-confidence values during acquisition, then smooth random walk.
+        // 2. Satellites & HDOP: use a steady profile during acquisition and long-distance sessions.
         let effectiveSatellites: Int
         let effectiveHdop: Double
-        if confirmed {
+        if highConfidence || !confirmed {
+            effectiveSatellites = 12
+            effectiveHdop = 0.4
+        } else {
             ticksUntilSatelliteStep -= 1
             if ticksUntilSatelliteStep <= 0 {
                 let delta: Int
@@ -339,9 +351,6 @@ public struct NMEATelemetrySynthesizer: Sendable {
 
             effectiveSatellites = satellites
             effectiveHdop = hdop
-        } else {
-            effectiveSatellites = max(10, satellites)
-            effectiveHdop = 0.5
         }
 
         // 3. Speed & course: preserve real motion kinematics; add realistic stationary receiver noise when idle.
@@ -369,6 +378,26 @@ public struct NMEATelemetrySynthesizer: Sendable {
             satellites: effectiveSatellites,
             geoidSeparation: geoidSeparation
         )
+    }
+
+    private mutating func applyStationaryDrift(to location: TargetLocation) -> TargetLocation {
+        if stationaryAnchor != location {
+            stationaryAnchor = location
+            stationaryDrift = (0, 0, 0)
+        }
+
+        let angle = Double.random(in: 0..<(2 * .pi))
+        let step = Double.random(in: 0.01...0.05)
+        var north = stationaryDrift.north * 0.90 + step * cos(angle)
+        var east = stationaryDrift.east * 0.90 + step * sin(angle)
+        let radius = hypot(north, east)
+        if radius > 0.28 {
+            north *= 0.28 / radius
+            east *= 0.28 / radius
+        }
+        let altitude = min(0.22, max(-0.22, stationaryDrift.altitude * 0.88 + Double.random(in: -0.05...0.05)))
+        stationaryDrift = (north, east, altitude)
+        return CoordinateTransform.offset(location, north: north, east: east, altitude: altitude)
     }
 }
 
@@ -519,15 +548,18 @@ public enum CoordinateTransform {
         guard radiusMeters > 0 else { return location }
         let angle = Double.random(in: 0..<(2.0 * .pi))
         let radius = Double.random(in: 0...radiusMeters)
-        let dLat = (radius * cos(angle)) / 111_320.0
+        return offset(location, north: radius * cos(angle), east: radius * sin(angle), altitude: Double.random(in: -0.3...0.3))
+    }
+
+    fileprivate static func offset(_ location: TargetLocation, north: Double, east: Double, altitude: Double) -> TargetLocation {
+        let dLat = north / 111_320.0
         let cosLat = max(0.01, cos(location.latitude * .pi / 180.0))
-        let dLon = (radius * sin(angle)) / (111_320.0 * cosLat)
+        let dLon = east / (111_320.0 * cosLat)
         let baseAlt = location.altitude.isFinite ? location.altitude : 10.0
-        let dAlt = Double.random(in: -0.3...0.3)
         var copy = location
         copy.latitude = min(90.0, max(-90.0, location.latitude + dLat))
         copy.longitude = min(180.0, max(-180.0, location.longitude + dLon))
-        copy.altitude = min(50_000.0, max(-500.0, baseAlt + dAlt))
+        copy.altitude = min(50_000.0, max(-500.0, baseAlt + altitude))
         return copy
     }
 

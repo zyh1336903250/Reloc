@@ -126,38 +126,30 @@ public enum ProxyRuleFormat: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Generates safe anti-snapback rules blocking only `gs-loc.apple.com` and `gs-loc-cn.apple.com`
-    /// while preserving `ls.apple.com` so MapKit, search, and road routing remain intact.
+    private static let locationServiceDomains = ["gs-loc.apple.com", "gs-loc-cn.apple.com"]
+
+    /// Matches the location service domains and their subdomains while preserving MapKit services.
     public var content: String {
+        let suffixRules = Self.locationServiceDomains.map { "DOMAIN-SUFFIX,\($0),REJECT" }
         switch self {
-        case .surge, .shadowrocket:
+        case .surge, .shadowrocket, .loon:
             return """
             #!name=Reloc Anti-Snapback
             #!desc=Block Apple Wi-Fi/Cell location verification domains (gs-loc) to stabilize long-distance virtual GPS without breaking Apple Maps.
 
             [Rule]
-            DOMAIN,gs-loc.apple.com,REJECT
-            DOMAIN,gs-loc-cn.apple.com,REJECT
-            """
-        case .loon:
-            return """
-            #!name=Reloc Anti-Snapback
-            #!desc=Block Apple Wi-Fi/Cell location verification domains (gs-loc) to stabilize long-distance virtual GPS without breaking Apple Maps.
-
-            [Rule]
-            DOMAIN,gs-loc.apple.com,REJECT
-            DOMAIN,gs-loc-cn.apple.com,REJECT
+            \(suffixRules.joined(separator: "\n"))
             """
         case .clash:
+            let clashRules = suffixRules.map { "- \($0)" }
+            let quantumultRules = Self.locationServiceDomains.map { "host-suffix, \($0), reject" }
             return """
             # Reloc Anti-Snapback (Safe Subset - preserves Apple Maps)
             # Clash / Stash / Mihomo:
-            - DOMAIN,gs-loc.apple.com,REJECT
-            - DOMAIN,gs-loc-cn.apple.com,REJECT
+            \(clashRules.joined(separator: "\n"))
 
             # Quantumult X:
-            host, gs-loc.apple.com, reject
-            host, gs-loc-cn.apple.com, reject
+            \(quantumultRules.joined(separator: "\n"))
             """
         }
     }

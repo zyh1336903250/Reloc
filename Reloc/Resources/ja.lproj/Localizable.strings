@@ -406,7 +406,7 @@
 "proxy_rules.copy" = "ルールをコピー";
 "proxy_rules.copied" = "コピーしました";
 "proxy_rules.export_file" = "モジュール / プラグイン書き出し";
-"proxy_rules.warning.footer" = "gs-loc.apple.com と gs-loc-cn.apple.com のみを遮断します。ls.apple.com 全体を遮断すると Apple マップの表示・検索・経路案内が使えなくなるため避けてください。";
+"proxy_rules.warning.footer" = "gs-loc.apple.com と gs-loc-cn.apple.com、およびそのサブドメインのみを遮断します。ls.apple.com 全体を遮断すると Apple マップの表示・検索・経路案内が使えなくなるため避けてください。";
 
 /* お気に入り検索・グループ・編集 */
 "places.search.placeholder" = "お気に入り・グループ・ルートを検索";

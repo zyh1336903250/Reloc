@@ -406,7 +406,7 @@
 "proxy_rules.copy" = "نسخ القواعد";
 "proxy_rules.copied" = "تم النسخ إلى الحافظة";
 "proxy_rules.export_file" = "تصدير ملف الوحدة / الإضافة";
-"proxy_rules.warning.footer" = "يحجب فقط gs-loc.apple.com وgs-loc-cn.apple.com. لا تحجب ls.apple.com بشكل شامل، وإلا ستتوقف بلاطات خرائط Apple والبحث وتوجيه الطرق.";
+"proxy_rules.warning.footer" = "يحجب فقط gs-loc.apple.com وgs-loc-cn.apple.com ونطاقاتهما الفرعية. لا تحجب ls.apple.com بشكل شامل، وإلا ستتوقف بلاطات خرائط Apple والبحث وتوجيه الطرق.";
 
 /* Places Search, Grouping & Full Editor */
 "places.search.placeholder" = "ابحث في الأماكن والمجموعات والمسارات المحفوظة";
