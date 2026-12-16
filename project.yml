@@ -42,8 +42,8 @@ targets:
       path: Reloc/Info.plist
       properties:
         CFBundleDisplayName: Reloc
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "13"
+        CFBundleShortVersionString: "1.1.1"
+        CFBundleVersion: "14"
         LSRequiresIPhoneOS: true
         LSSupportsOpeningDocumentsInPlace: false
         UIFileSharingEnabled: false
@@ -119,8 +119,8 @@ targets:
       path: RelocLocationWidget/Info.plist
       properties:
         CFBundleDisplayName: Reloc
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "13"
+        CFBundleShortVersionString: "1.1.1"
+        CFBundleVersion: "14"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:

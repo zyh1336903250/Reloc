@@ -8,6 +8,15 @@ struct ConfigurationView: View {
     @State private var showProxyRulesSheet = false
     @State private var sharedFileItem: SharedFileItem?
 
+    private static let versionText: String = {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
+        guard let build = info?["CFBundleVersion"] as? String, !build.isEmpty else {
+            return "Reloc \(version)"
+        }
+        return "Reloc \(version) (Build \(build))"
+    }()
+
     var body: some View {
         NavigationStack {
             Form {
@@ -367,7 +376,14 @@ struct ConfigurationView: View {
                 } header: {
                     Text(L10n.tr("settings.section.backup"))
                 } footer: {
-                    Text(L10n.tr("settings.backup.footer"))
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text(L10n.tr("settings.backup.footer"))
+                        Text(verbatim: Self.versionText)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .textSelection(.enabled)
+                    }
                 }
             }
             .navigationTitle(L10n.tr("settings.title"))
