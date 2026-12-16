@@ -117,6 +117,7 @@
 "map.restore.banner.working" = "Disconnect & void NMEA sent. Waking internal GPS…";
 "map.restore.banner.refresh_now" = "Refresh Now";
 
+"map.live.checking" = "Checking location status…";
 "map.live.confirmed.title" = "Accessory GPS Active";
 "map.live.confirmed.subtitle" = "Verified external source (isProducedByAccessory = true). Safe to switch apps.";
 "map.live.waiting_sub.detail" = "MFi auth succeeded, but iOS hasn't subscribed to accessory GPS yet. Tap below for a 1-tap refresh (with 7s PiP timer).";
@@ -275,6 +276,10 @@
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "Errors";
 "logs.events_count" = "%d events";
+"logs.empty.errors" = "No errors logged";
+"logs.empty.nmea" = "No NMEA events yet";
+"logs.empty.search" = "No matching events";
+"logs.empty.waiting" = "Waiting for protocol events…";
 "logs.empty.title" = "No Protocol Events";
 "logs.empty.subtitle" = "Start a location session to inspect live iAP2 handshakes and NMEA streams.";
 "logs.search.prompt" = "Filter events (e.g. FFFA / acknowledged)";

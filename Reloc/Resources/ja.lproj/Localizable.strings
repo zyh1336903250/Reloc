@@ -117,6 +117,7 @@
 "map.restore.banner.working" = "切断および無効NMEAを送信しました。内蔵GPSを起動中…";
 "map.restore.banner.refresh_now" = "今すぐ更新";
 
+"map.live.checking" = "位置情報の状態を確認中…";
 "map.live.confirmed.title" = "アクセサリGPSが有効です";
 "map.live.confirmed.subtitle" = "外部ソース確認済み（isProducedByAccessory = true）。他のアプリに切り替えて問題ありません。";
 "map.live.waiting_sub.detail" = "MFi認証は完了しましたが、iOSがまだアクセサリGPSを購読していません。下からワンタップ更新（7秒PiPタイマー付き）を実行してください。";
@@ -275,6 +276,10 @@
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "エラー";
 "logs.events_count" = "%d件のイベント";
+"logs.empty.errors" = "エラーの記録はありません";
+"logs.empty.nmea" = "NMEA イベントはまだありません";
+"logs.empty.search" = "一致するイベントはありません";
+"logs.empty.waiting" = "プロトコルイベントを待っています…";
 "logs.empty.title" = "プロトコルイベントはありません";
 "logs.empty.subtitle" = "位置情報セッションを開始すると、iAP2ハンドシェイクとNMEAストリームをリアルタイムで確認できます。";
 "logs.search.prompt" = "イベントを検索（例：FFFA / acknowledged）";

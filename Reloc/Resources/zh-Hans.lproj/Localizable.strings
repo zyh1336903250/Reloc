@@ -117,6 +117,7 @@
 "map.restore.banner.working" = "已发送断开与失效报文，正在唤醒本机真实 GPS 恢复定位…";
 "map.restore.banner.refresh_now" = "立即刷新";
 
+"map.live.checking" = "正在确认定位状态…";
 "map.live.confirmed.title" = "外设 GPS 已 100% 生效";
 "map.live.confirmed.subtitle" = "系统已确认外设来源（isProducedByAccessory = true），可直接切去任意 App";
 "map.live.waiting_sub.detail" = "MFi 鉴权已通过，但系统尚未订阅外设 GPS。点击下方一键刷新（含悬浮 7 秒倒计时）即可唤醒订阅。";
@@ -275,6 +276,10 @@
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "错误";
 "logs.events_count" = "%d 条事件";
+"logs.empty.errors" = "暂无错误记录";
+"logs.empty.nmea" = "暂无 NMEA 事件";
+"logs.empty.search" = "没有匹配的事件";
+"logs.empty.waiting" = "正在等待协议事件…";
 "logs.empty.title" = "暂无协议事件";
 "logs.empty.subtitle" = "开始定位后，这里会实时展示连接握手与 NMEA 数据流。";
 "logs.search.prompt" = "筛选事件（如 FFFA / acknowledged）";

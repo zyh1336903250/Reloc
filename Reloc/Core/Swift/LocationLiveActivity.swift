@@ -19,7 +19,19 @@ final class LocationLiveActivity {
         }
     }
 
-    private var activity: Activity<LocationActivityAttributes>?
+    private typealias Live = Activity<LocationActivityAttributes>
+    private struct Reservation {
+        let live: Live
+        let date: Date
+    }
+    private static let interval: TimeInterval = 8 * 3600 - 60
+    private var activity: Live?
+    private var startDate = Date()
+    private var reservation: Reservation?
+    private var observers: [String: Task<Void, Never>] = [:]
+    private var latestStatus: ContentState.Status?
+    private var sessionEnd: Date?
+    private var dismissed = false
     private var startedAt: ContinuousClock.Instant?
     private var queuedState: ContentState?
     private var pendingOperation: Task<Void, Never>?
@@ -36,21 +48,92 @@ final class LocationLiveActivity {
         }
     }
 
-    func show(_ status: ContentState.Status, allowStart: Bool = false) {
-        // iOS ends an activity after eight hours and may subsequently remove
-        // it from the Lock Screen before the app returns to the foreground.
-        if let current = activity {
-            let phase = current.activityState
-            let expired = startedAt.map { $0.duration(to: .now) >= .seconds(8 * 3600) } ?? false
-            if phase == .ended || (phase == .dismissed && expired) {
-                guard allowStart, UIApplication.shared.applicationState == .active,
-                      failureDismissal == nil else { return }
-                finish()
-            } else if phase == .dismissed {
-                // Respect an early dismissal for the rest of this session.
-                startedAt = nil
-                return
+    @available(iOS 26.0, *)
+    private func reserveNextActivity() {
+        guard activity != nil, reservation == nil, !dismissed, failureDismissal == nil else { return }
+        let date = startDate.addingTimeInterval(Self.interval)
+        guard date > Date(), date < (sessionEnd ?? .distantFuture) else { return }
+        // The next activity must not claim a GPS fix before the session updates it.
+        let text = L10n.tr("map.live.checking")
+        let placeholder = ContentState(status: .acquiring, statusText: text)
+        let alert = AlertConfiguration(title: "Reloc", body: "\(text)", sound: .default)
+        do {
+            let live = try Live.request(attributes: LocationActivityAttributes(),
+                content: ActivityContent(state: placeholder, staleDate: nil), pushType: nil,
+                style: .standard, alertConfiguration: alert, start: date)
+            reservation = Reservation(live: live, date: date)
+            observe(live)
+        } catch {
+            // Background requests can be denied. Retry on foreground entry, never on every packet.
+            NSLog("Reloc: Live Activity scheduling failed (%ld)", (error as NSError).code)
+        }
+    }
+
+    private func observe(_ live: Live) {
+        guard #available(iOS 26.0, *) else { return }
+        observers[live.id] = Task { [weak self] in
+            for await phase in live.activityStateUpdates {
+                guard !Task.isCancelled, let self else { return }
+                if phase == .pending { continue }
+                guard self.reservation?.live.id == live.id
+                        || self.activity?.id == live.id else { return }
+                if let status = self.latestStatus { self.show(status) }
+                if phase == .ended || phase == .dismissed { return }
             }
+        }
+    }
+
+    private func retire(_ live: Live) {
+        observers.removeValue(forKey: live.id)?.cancel()
+        enqueue { await live.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    private func cancelReservation() {
+        guard let next = reservation else { return }
+        reservation = nil
+        retire(next.live)
+    }
+
+    private func reconcile() {
+        guard let current = activity else { return }
+        if current.activityState == .dismissed,
+           let startedAt, startedAt.duration(to: .now) < .seconds(8 * 3600) {
+            dismissed = true
+            cancelReservation()
+            return
+        }
+        guard let next = reservation else { return }
+        let phase = next.live.activityState
+        if phase == .ended || phase == .dismissed {
+            cancelReservation()
+            return
+        }
+        guard phase == .active || phase == .stale else { return }
+        reservation = nil
+        activity = next.live
+        startDate = next.date
+        startedAt = .now.advanced(by: .seconds(min(0, next.date.timeIntervalSinceNow)))
+        queuedState = nil
+        retire(current)
+        // Roll forward only after the system has actually activated the successor.
+        if #available(iOS 26.0, *) { reserveNextActivity() }
+    }
+
+    func show(_ status: ContentState.Status, allowStart: Bool = false, endDate: Date? = nil) {
+        if allowStart { sessionEnd = endDate }
+        reconcile()
+        guard !dismissed else { return }
+        if let current = activity, current.activityState == .ended || current.activityState == .dismissed {
+            guard allowStart, UIApplication.shared.applicationState == .active,
+                  failureDismissal == nil else { return }
+            cancelReservation()
+            retire(current)
+            activity = nil
+            queuedState = nil
+        }
+        latestStatus = status
+        if allowStart, #available(iOS 26.0, *), activity != nil {
+            reserveNextActivity()
         }
         guard activity != nil || allowStart else { return }
         let statusText: String
@@ -91,10 +174,19 @@ final class LocationLiveActivity {
                   ) else { return }
             activity = newActivity
             startedAt = .now
+            startDate = Date()
+            observe(newActivity)
+            if #available(iOS 26.0, *) { reserveNextActivity() }
         }
     }
 
     func finish(failed: Bool = false) {
+        cancelReservation()
+        for observer in observers.values { observer.cancel() }
+        observers.removeAll()
+        latestStatus = nil
+        dismissed = false
+        sessionEnd = nil
         if failed, let activity, activity.activityState != .dismissed, activity.activityState != .ended {
             guard failureDismissal == nil else { return }
             show(.unavailable)

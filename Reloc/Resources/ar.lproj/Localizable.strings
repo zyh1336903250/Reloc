@@ -117,6 +117,7 @@
 "map.restore.banner.working" = "قطع الاتصال وإلغاء NMEA المُرسَل. جارٍ إيقاظ GPS الداخلي…";
 "map.restore.banner.refresh_now" = "تحديث الآن";
 
+"map.live.checking" = "جارٍ التحقق من حالة الموقع…";
 "map.live.confirmed.title" = "GPS الإكسسوار نشط";
 "map.live.confirmed.subtitle" = "تم التحقق من المصدر الخارجي (isProducedByAccessory = true). آمن التبديل بين التطبيقات.";
 "map.live.waiting_sub.detail" = "نجحت مصادقة MFi، لكن iOS لم يشترك في GPS الإكسسوار بعد. انقر أدناه للتحديث بنقرة واحدة (مع مؤقت PiP 7 ثوانٍ).";
@@ -275,6 +276,10 @@
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "الأخطاء";
 "logs.events_count" = "%d حدث";
+"logs.empty.errors" = "لا توجد أخطاء مسجّلة";
+"logs.empty.nmea" = "لا توجد أحداث NMEA حتى الآن";
+"logs.empty.search" = "لا توجد أحداث مطابقة";
+"logs.empty.waiting" = "بانتظار أحداث البروتوكول…";
 "logs.empty.title" = "لا توجد أحداث بروتوكول";
 "logs.empty.subtitle" = "ابدأ جلسة موقع لفحص مصافحات iAP2 المباشرة وتدفقات NMEA.";
 "logs.search.prompt" = "تصفية الأحداث (مثل FFFA / acknowledged)";

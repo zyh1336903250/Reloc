@@ -293,6 +293,7 @@ public final class RelocViewModel: ObservableObject {
     private var isAppInForeground = true
     private var hasConfirmedLiveLocation = false
     private var pendingBackgroundSnapshot: SessionSnapshot?
+    private var liveSessionEnd: Date?
     private var nextActivityCheck: ContinuousClock.Instant = .now
     private var pendingBackgroundTrajectoryProgress: TrajectoryProgress?
     private var pendingBackgroundJoystickProgress: JoystickProgress?
@@ -2307,6 +2308,7 @@ public final class RelocViewModel: ObservableObject {
         var startingSnapshot = SessionSnapshot()
         startingSnapshot.mode = mode
         startingSnapshot.isRunning = true
+        liveSessionEnd = config.durationSeconds > 0 ? Date().addingTimeInterval(config.durationSeconds) : nil
         snapshot = startingSnapshot
         updateLocationLiveActivity(allowStart: true)
         newSession.start(configuration: config, mfiSigner: mfiSigner)
@@ -2921,13 +2923,13 @@ public final class RelocViewModel: ObservableObject {
         let activity = LocationLiveActivity.shared
         let permissionDenied = locationAuthorizationStatus == .denied || locationAuthorizationStatus == .restricted
         if permissionDenied {
-            activity.show(.unavailable, allowStart: allowStart)
+            activity.show(.unavailable, allowStart: allowStart, endDate: liveSessionEnd)
         } else if locationConfirmed {
-            activity.show(.active, allowStart: allowStart)
+            activity.show(.active, allowStart: allowStart, endDate: liveSessionEnd)
         } else if needsLocationServiceRefresh || hasConfirmedLiveLocation || snapshot.lastError != nil {
-            activity.show(.unavailable, allowStart: allowStart)
+            activity.show(.unavailable, allowStart: allowStart, endDate: liveSessionEnd)
         } else {
-            activity.show(.acquiring, allowStart: allowStart)
+            activity.show(.acquiring, allowStart: allowStart, endDate: liveSessionEnd)
         }
     }
 

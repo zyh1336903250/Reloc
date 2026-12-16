@@ -35,6 +35,10 @@ struct ProtocolLogsView: View {
         return f
     }()
 
+    private var query: String {
+        filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     private var filteredEvents: [ProtocolEvent] {
         let base: [ProtocolEvent]
         switch categoryFilter {
@@ -52,7 +56,7 @@ struct ProtocolLogsView: View {
             base = viewModel.events.filter(\.isError)
         }
 
-        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = query
         guard !q.isEmpty else { return base }
         return base.filter {
             $0.name.lowercased().contains(q) || $0.detail.lowercased().contains(q)
@@ -67,6 +71,26 @@ struct ProtocolLogsView: View {
 
         NavigationStack {
             VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField(L10n.tr("logs.search.prompt"), text: $filterText)
+                        .font(.subheadline)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                    if !filterText.isEmpty {
+                        Button { filterText = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .accessibilityLabel(L10n.tr("common.clear"))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 40)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+
                 telemetryDashboard
                     .padding(.horizontal, 14)
                     .padding(.top, 10)
@@ -98,19 +122,7 @@ struct ProtocolLogsView: View {
                 Divider()
 
                 if events.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "waveform.path.ecg.rectangle")
-                            .font(.system(size: 40))
-                            .foregroundStyle(RelocTheme.accent.opacity(0.6))
-                        Text(L10n.tr("logs.empty.title"))
-                            .font(.headline)
-                        Text(L10n.tr("logs.empty.subtitle"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    emptyState
                 } else {
                     // Use ScrollView + LazyVStack with a static bottom sentinel and debounced scrolling
                     // instead of List + synchronous withAnimation(scrollTo), avoiding an iOS 16.0 SwiftUI
@@ -170,7 +182,6 @@ struct ProtocolLogsView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle(L10n.tr("logs.title"))
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $filterText, prompt: L10n.tr("logs.search.prompt"))
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button {
@@ -194,6 +205,36 @@ struct ProtocolLogsView: View {
                 }
             }
         }
+    }
+
+    private var emptyState: some View {
+        let searching = !query.isEmpty
+        let noErrors = !searching && categoryFilter == .errors
+        let title: String
+        if searching {
+            title = "logs.empty.search"
+        } else {
+            switch categoryFilter {
+            case .errors: title = "logs.empty.errors"
+            case .nmea: title = "logs.empty.nmea"
+            case .all: title = viewModel.snapshot.isRunning ? "logs.empty.waiting" : "logs.empty.title"
+            }
+        }
+        return VStack(spacing: 12) {
+            Image(systemName: searching ? "magnifyingglass" : noErrors ? "checkmark.circle" : "waveform.path.ecg.rectangle")
+                .font(.system(size: 40))
+                .foregroundStyle(noErrors ? RelocTheme.emerald : RelocTheme.accent.opacity(0.6))
+            Text(L10n.tr(title))
+                .font(.headline)
+            if !searching && categoryFilter == .all && !viewModel.snapshot.isRunning {
+                Text(L10n.tr("logs.empty.subtitle"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var telemetryDashboard: some View {
