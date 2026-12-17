@@ -404,9 +404,9 @@ public enum GPXCodec {
     ) -> Double {
         let cosLat = max(0.01, cos(a.latitude * .pi / 180.0))
         let ax = 0.0, ay = 0.0
-        let bx = (b.longitude - a.longitude) * 111_320.0 * cosLat
+        let bx = RouteGeometry.longitudeDelta(from: a.longitude, to: b.longitude) * 111_320.0 * cosLat
         let by = (b.latitude - a.latitude) * 111_320.0
-        let px = (p.longitude - a.longitude) * 111_320.0 * cosLat
+        let px = RouteGeometry.longitudeDelta(from: a.longitude, to: p.longitude) * 111_320.0 * cosLat
         let py = (p.latitude - a.latitude) * 111_320.0
         let dx = bx - ax
         let dy = by - ay

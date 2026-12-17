@@ -318,7 +318,7 @@ struct MapPickerView: View {
                 saveRouteName = ""
             }
             Button(L10n.tr("common.save")) {
-                viewModel.saveCurrentRoute(name: saveRouteName)
+                guard viewModel.saveCurrentRoute(name: saveRouteName) else { return }
                 saveRouteName = ""
                 RelocTheme.hapticSuccess()
             }

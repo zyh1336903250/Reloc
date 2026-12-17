@@ -286,7 +286,10 @@ public final class RelocViewModel: ObservableObject {
     private let refreshIdentifier = "dev.reloc.ios.session-refresh"
     private var refreshRegistered = false
     private var lastKnownRealLocation: TargetLocation?
+    private var lastRealFixDate: Date?
+    private var recoveryBeganAt = Date.distantPast
     private var lastPersistedRealLocation: TargetLocation?
+    private var lastPersistedRealFixDate: Date?
     private let networkPathMonitor = NWPathMonitor()
     private let networkPathQueue = DispatchQueue(label: "com.reloc.netpath", qos: .utility)
     private var lastNetworkSatisfied: Bool?
@@ -294,6 +297,7 @@ public final class RelocViewModel: ObservableObject {
     private var hasConfirmedLiveLocation = false
     private var pendingBackgroundSnapshot: SessionSnapshot?
     private var liveSessionEnd: Date?
+    private var liveRecoveryTask: Task<Void, Never>?
     private var nextActivityCheck: ContinuousClock.Instant = .now
     private var pendingBackgroundTrajectoryProgress: TrajectoryProgress?
     private var pendingBackgroundJoystickProgress: JoystickProgress?
@@ -302,6 +306,7 @@ public final class RelocViewModel: ObservableObject {
     private var suppressRouteReplan = false
     private var speedPersistTask: Task<Void, Never>?
     private var incomingURLTask: Task<Void, Never>?
+    private var shortcutCommandID = UUID()
     private var subscriptionPulseTask: Task<Void, Never>?
     private var lockWatchdogTask: Task<Void, Never>?
     private var postRefreshRecoveryTask: Task<Void, Never>?
@@ -335,7 +340,7 @@ public final class RelocViewModel: ObservableObject {
         let real: TargetLocation?
         if let cached = lastKnownRealLocation {
             real = cached
-        } else if let latest = coreLocation.latest, latest.isProducedByAccessory == false {
+        } else if let latest = coreLocation.latest, latest.isFreshInternalFix(at: Date(), newerThan: lastRealFixDate) {
             real = TargetLocation(latitude: latest.latitude, longitude: latest.longitude, altitude: latest.altitude)
         } else {
             real = nil
@@ -420,11 +425,17 @@ public final class RelocViewModel: ObservableObject {
         self.isAppInForeground = UIApplication.shared.applicationState != .background
 
         self.mfiSigner = store.loadBundledMFiSigner()
-        self.lastKnownRealLocation = store.loadCachedRealLocation()
+        if let cached = store.loadCachedRealLocation() {
+            self.lastKnownRealLocation = TargetLocation(latitude: cached.latitude, longitude: cached.longitude, altitude: cached.altitude)
+            self.lastRealFixDate = cached.savedAt
+            self.lastPersistedRealFixDate = cached.savedAt
+        }
         self.lastPersistedRealLocation = self.lastKnownRealLocation
         self.keepAlive.setBackgroundIndicatorEnabled(self.backgroundLocationIndicatorEnabled)
         if #available(iOS 16.2, *) {
-            _ = LocationLiveActivity.shared
+            LocationLiveActivity.shared.onEvent = { [weak self] event in
+                self?.appendEvent(event)
+            }
         }
 
         LocationRefreshPresenter.shared.onGuideClosed = { [weak self] in
@@ -489,6 +500,7 @@ public final class RelocViewModel: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
+                self?.liveRecoveryTask?.cancel()
                 self?.isAppInForeground = false
                 self?.scheduleSessionRefresh()
             }
@@ -504,7 +516,7 @@ public final class RelocViewModel: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.updateLocationLiveActivity(allowStart: true)
+                self?.restoreLiveActivityOnActivation()
             }
             .store(in: &cancellables)
 
@@ -1154,9 +1166,22 @@ public final class RelocViewModel: ObservableObject {
         }
     }
 
-    public func saveCurrentRoute(name: String) {
+    private func commitRoutes(_ routes: [SavedRoute]) -> Bool {
+        do {
+            try store.saveSavedRoutes(routes)
+            savedRoutes = routes
+            RelocAppShortcuts.updateAppShortcutParameters()
+            return true
+        } catch {
+            alertMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func saveCurrentRoute(name: String) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, plannedRoutePoints.count >= 2 else { return }
+        guard !trimmed.isEmpty, plannedRoutePoints.count >= 2 else { return false }
         let route = SavedRoute(
             name: trimmed,
             waypoints: routeWaypoints,
@@ -1169,27 +1194,24 @@ public final class RelocViewModel: ObservableObject {
             targetDistanceMeters: effectiveRouteTargetDistanceMeters,
             targetLaps: effectiveRouteTargetLaps
         )
-        savedRoutes.insert(route, at: 0)
+        guard commitRoutes([route] + savedRoutes) else { return false }
         activeSavedRouteID = route.id
-        store.saveSavedRoutes(savedRoutes)
-        RelocAppShortcuts.updateAppShortcutParameters()
+        return true
     }
 
     public func renameSavedRoute(id: UUID, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let idx = savedRoutes.firstIndex(where: { $0.id == id }) else { return }
-        savedRoutes[idx].name = trimmed
-        store.saveSavedRoutes(savedRoutes)
-        RelocAppShortcuts.updateAppShortcutParameters()
+        var routes = savedRoutes
+        routes[idx].name = trimmed
+        _ = commitRoutes(routes)
     }
 
     public func deleteSavedRoute(id: UUID) {
-        savedRoutes.removeAll { $0.id == id }
+        guard commitRoutes(savedRoutes.filter { $0.id != id }) else { return }
         if activeSavedRouteID == id {
             activeSavedRouteID = nil
         }
-        store.saveSavedRoutes(savedRoutes)
-        RelocAppShortcuts.updateAppShortcutParameters()
     }
 
     public func loadSavedRoute(_ route: SavedRoute) {
@@ -1397,60 +1419,29 @@ public final class RelocViewModel: ObservableObject {
         defer { cleanupImportedCopyIfOwned(url) }
         do {
             let archive = try RelocBackupCodec.decode(fileURL: url)
-            var addedFavorites = 0
-            var updatedFavorites = 0
-            var mergedFavorites = favorites
-
-            for incoming in archive.favorites {
-                if let idx = mergedFavorites.firstIndex(where: { existing in
-                    existing.id == incoming.id || (
-                        existing.name == incoming.name
-                        && RouteGeometry.distanceMeters(
-                            lat1: existing.latitude, lon1: existing.longitude,
-                            lat2: incoming.latitude, lon2: incoming.longitude
-                        ) < 10.0
-                    )
-                }) {
-                    if mergedFavorites[idx] != incoming {
-                        mergedFavorites[idx] = incoming
-                        updatedFavorites += 1
-                    }
-                } else {
-                    mergedFavorites.append(incoming)
-                    addedFavorites += 1
-                }
+            let (mergedFavorites, addedFavorites, updatedFavorites) = BackupMerge.merge(
+                favorites, with: archive.favorites, id: \.id
+            ) { existing, incoming in
+                existing.name == incoming.name && RouteGeometry.distanceMeters(
+                    lat1: existing.latitude, lon1: existing.longitude,
+                    lat2: incoming.latitude, lon2: incoming.longitude
+                ) < 10.0
+            }
+            let (mergedRoutes, addedRoutes, updatedRoutes) = BackupMerge.merge(
+                savedRoutes, with: archive.savedRoutes, id: \.id
+            ) { existing, incoming in
+                guard existing.name == incoming.name,
+                      let first = existing.points.first, let last = existing.points.last,
+                      let newFirst = incoming.points.first, let newLast = incoming.points.last else { return false }
+                return abs(existing.totalDistanceMeters - incoming.totalDistanceMeters) < 5.0
+                    && RouteGeometry.distanceMeters(from: first, to: newFirst) < 10.0
+                    && RouteGeometry.distanceMeters(from: last, to: newLast) < 10.0
             }
 
-            var addedRoutes = 0
-            var updatedRoutes = 0
-            var mergedRoutes = savedRoutes
-
-            for incoming in archive.savedRoutes {
-                if let idx = mergedRoutes.firstIndex(where: { existing in
-                    if existing.id == incoming.id { return true }
-                    guard existing.name == incoming.name,
-                          let eFirst = existing.points.first, let eLast = existing.points.last,
-                          let iFirst = incoming.points.first, let iLast = incoming.points.last else {
-                        return false
-                    }
-                    return abs(existing.totalDistanceMeters - incoming.totalDistanceMeters) < 5.0
-                        && RouteGeometry.distanceMeters(from: eFirst, to: iFirst) < 10.0
-                        && RouteGeometry.distanceMeters(from: eLast, to: iLast) < 10.0
-                }) {
-                    if mergedRoutes[idx] != incoming {
-                        mergedRoutes[idx] = incoming
-                        updatedRoutes += 1
-                    }
-                } else {
-                    mergedRoutes.append(incoming)
-                    addedRoutes += 1
-                }
-            }
-
+            if mergedRoutes != savedRoutes { try store.saveSavedRoutes(mergedRoutes) }
+            store.saveFavorites(mergedFavorites)
             favorites = mergedFavorites
             savedRoutes = mergedRoutes
-            store.saveFavorites(favorites)
-            store.saveSavedRoutes(savedRoutes)
             RelocAppShortcuts.updateAppShortcutParameters()
 
             let summary = RelocBackupImportSummary(
@@ -1634,6 +1625,7 @@ public final class RelocViewModel: ObservableObject {
         }
 
         if let name, !name.isEmpty {
+            cancelGeocoding()
             selectedPlaceName = name
             selectedPlaceAddress = address ?? String(format: "%.5f, %.5f", wgsLoc.latitude, wgsLoc.longitude)
         } else {
@@ -1725,7 +1717,7 @@ public final class RelocViewModel: ObservableObject {
             if isJoystickSessionActive {
                 session?.updateJoystickAltitude(altitude)
             }
-            if snapshot.isRunning {
+            if snapshot.isRunning && !isRouteSessionActive {
                 persistRecoveryRecord()
             }
         }
@@ -1782,42 +1774,53 @@ public final class RelocViewModel: ObservableObject {
         }
     }
 
-    private func reverseGeocode(wgsLocation: TargetLocation) {
-        geocoder.cancelGeocode()
-        geocodeTask?.cancel()
+    private func cancelGeocoding() {
         geocodeGeneration += 1
+        geocodeTask?.cancel()
+        geocodeTask = nil
+        geocoder.cancelGeocode()
+    }
+
+    private func reverseGeocode(wgsLocation: TargetLocation) {
+        cancelGeocoding()
         let gen = geocodeGeneration
         let coordText = String(format: "%.5f, %.5f", wgsLocation.latitude, wgsLocation.longitude)
 
         geocodeTask = Task { @MainActor [weak self] in
             guard let self else { return }
 
+            @MainActor func isCurrentSelection() -> Bool {
+                let selected = self.inspectedLocation
+                return !Task.isCancelled && self.geocodeGeneration == gen
+                    && selected.latitude == wgsLocation.latitude && selected.longitude == wgsLocation.longitude
+            }
+            guard isCurrentSelection() else { return }
             // 1. Try system CLGeocoder first (strict 2.0s non-blocking timeout so China GeoServices never hangs on overseas coords).
             if let resolved = await self.reverseGeocodeWithCLGeocoder(wgsLocation: wgsLocation, timeoutSeconds: 2.0, generation: gen) {
-                guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
+                guard isCurrentSelection() else { return }
                 self.selectedPlaceName = resolved.title
                 self.selectedPlaceAddress = resolved.address
                 return
             }
-            guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
+            guard isCurrentSelection() else { return }
 
             // 2. Fallback to free keyless OpenStreetMap Nominatim (pure WGS-84, street-level detail).
             if let resolved = await self.reverseGeocodeWithNominatim(wgsLocation: wgsLocation) {
-                guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
+                guard isCurrentSelection() else { return }
                 self.selectedPlaceName = resolved.title
                 self.selectedPlaceAddress = resolved.address
                 return
             }
-            guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
+            guard isCurrentSelection() else { return }
 
             // 3. Fallback to free keyless BigDataCloud reverse geocoder (CDN-backed, works reliably in China & globally).
             if let resolved = await self.reverseGeocodeWithBigDataCloud(wgsLocation: wgsLocation) {
-                guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
+                guard isCurrentSelection() else { return }
                 self.selectedPlaceName = resolved.title
                 self.selectedPlaceAddress = resolved.address
                 return
             }
-            guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
+            guard isCurrentSelection() else { return }
 
             // 4. Final fallback: never leave geocoding placeholder stuck on screen.
             self.selectedPlaceName = coordText
@@ -1994,6 +1997,7 @@ public final class RelocViewModel: ObservableObject {
     public func resumeInterruptedSession() {
         guard let record = interruptedSession, !snapshot.isRunning else { return }
         targetLocation = TargetLocation(latitude: record.latitude, longitude: record.longitude, altitude: record.altitude)
+        cancelGeocoding()
         selectedPlaceName = record.placeName
         pendingLocation = nil
         start(mode: .send)
@@ -2005,6 +2009,7 @@ public final class RelocViewModel: ObservableObject {
     }
 
     private func persistRecoveryRecord() {
+        guard !isRouteSessionActive else { return }
         let rec = InterruptedSessionRecord(
             placeName: selectedPlaceName,
             latitude: targetLocation.latitude,
@@ -2047,6 +2052,8 @@ public final class RelocViewModel: ObservableObject {
             briefStopsEnabled: routeBriefStopsEnabled
         ) else { return }
 
+        cancelGeocoding()
+        cancelElevationResolution()
         let startLoc = driver.currentTargetLocation()
         targetLocation = startLoc
         pendingLocation = nil
@@ -2132,6 +2139,10 @@ public final class RelocViewModel: ObservableObject {
             return
         }
 
+        if trajectoryDriver != nil {
+            // The recovery record represents a fixed point, never a route.
+            store.saveInterruptedSession(nil)
+        }
         if trajectoryDriver == nil && joystickDriver == nil {
             isRouteSessionActive = false
             trajectoryProgress = nil
@@ -2188,7 +2199,20 @@ public final class RelocViewModel: ObservableObject {
             onSnapshot: { [weak self] snap in
                 Task { @MainActor in
                     guard let self, self.session?.id == sessionID else { return }
-                    let stateChanged = self.snapshot.isRunning != snap.isRunning
+                    guard snap.connectionNumber >= self.snapshot.connectionNumber else { return }
+                    let changedConnection = self.snapshot.connectionNumber != snap.connectionNumber
+                    if changedConnection {
+                        // Reacquire without inheriting a green check or treating a link reset as a failed fix.
+                        if self.isAccessoryLocationConfirmed { self.hasConfirmedLiveLocation = false }
+                        self.isAccessoryLocationConfirmed = false
+                        self.consecutiveLockLossCount = 0
+                        self.resetDeadReckoningTracker()
+                        self.lockWatchdogTask?.cancel()
+                        self.subscriptionPulseTask?.cancel()
+                        self.unexpectedStopRecoveryTask?.cancel()
+                        self.locationStopDebounceTask?.cancel()
+                    }
+                    let stateChanged = changedConnection || self.snapshot.isRunning != snap.isRunning
                         || self.snapshot.linkReady != snap.linkReady
                         || self.snapshot.identified != snap.identified
                         || self.snapshot.authenticated != snap.authenticated
@@ -2230,6 +2254,9 @@ public final class RelocViewModel: ObservableObject {
                         }
                         if !self.isRestoringRealLocation {
                             self.coreLocation.stop()
+                            if snap.timedOutNormally && snap.mode == .send && snap.lastError == nil {
+                                self.beginRealLocationRecovery()
+                            }
                         }
                         self.isAccessoryLocationConfirmed = false
                         self.needsLocationServiceRefresh = false
@@ -2316,6 +2343,7 @@ public final class RelocViewModel: ObservableObject {
     }
 
     public func stopAndRestore() {
+        shortcutCommandID = UUID()
         cancelTriggerTasks()
         finishLocationLiveActivity()
         let activeSession = session
@@ -2367,6 +2395,7 @@ public final class RelocViewModel: ObservableObject {
         restoreTask?.cancel()
         restoreNoticeTask?.cancel()
         restoreNoticeTask = nil
+        recoveryBeganAt = Date()
         isRestoringRealLocation = true
         needsRestoreLocationRefresh = false
         realLocationRestoredNotice = false
@@ -2457,6 +2486,7 @@ public final class RelocViewModel: ObservableObject {
         refreshCountdownTask?.cancel()
         refreshCountdownTask = nil
         isRestoreRefreshGuideActive = true
+        recoveryBeganAt = Date()
         isRestoringRealLocation = true
         lastRestoreAuthStatus = coreLocation.authorizationStatus
         LocationRefreshPresenter.shared.startLocationRefreshGuide(countdownSeconds: 7, isDistant: false)
@@ -2600,7 +2630,7 @@ public final class RelocViewModel: ObservableObject {
         isAccessoryLocationConfirmed = false
         consecutiveLockLossCount = 0
         resetDeadReckoningTracker()
-        session?.markCoreLocationConfirmed(false)
+        session?.markCoreLocationConfirmed(false, connection: snapshot.connectionNumber)
         updateInjectionPhase()
 
         // Debounce 0xFFFC by 0.9s during PiP refresh so transient app-switch hiccups never falsely
@@ -2683,8 +2713,11 @@ public final class RelocViewModel: ObservableObject {
     }
 
     private func evaluateCoreLocationConfirmation(_ telemetry: LiveLocationTelemetry?) {
-        if let telemetry, telemetry.isProducedByAccessory == false {
-            let real = TargetLocation(latitude: telemetry.latitude, longitude: telemetry.longitude, altitude: telemetry.altitude)
+        let internalFix = telemetry?.isFreshInternalFix(at: Date(), newerThan: lastRealFixDate) == true
+        if let telemetry, internalFix {
+            lastRealFixDate = telemetry.timestamp
+            let real = TargetLocation(latitude: telemetry.latitude, longitude: telemetry.longitude,
+                                      altitude: telemetry.altitude.isFinite ? telemetry.altitude : 10)
             lastKnownRealLocation = real
             session?.setFallbackRealLocation(real)
             let shouldPersist: Bool
@@ -2698,16 +2731,17 @@ public final class RelocViewModel: ObservableObject {
             } else {
                 shouldPersist = true
             }
-            if shouldPersist {
+            // A stationary device still needs a fresh cache after a long session.
+            if shouldPersist || telemetry.timestamp.timeIntervalSince(lastPersistedRealFixDate ?? .distantPast) >= 3600 {
                 lastPersistedRealLocation = real
-                store.saveCachedRealLocation(real)
+                lastPersistedRealFixDate = telemetry.timestamp
+                store.saveCachedRealLocation(real, timestamp: telemetry.timestamp)
             }
         }
         // Post-stop recovery check: wait until `locationd` delivers a fresh internal (non-accessory) fix.
         if isRestoringRealLocation && !snapshot.isRunning {
             guard let telemetry else { return }
-            let isFresh = abs(telemetry.timestamp.timeIntervalSinceNow) < 15.0
-            if isFresh && telemetry.isProducedByAccessory == false {
+            if internalFix && telemetry.timestamp >= recoveryBeganAt {
                 restoreTask?.cancel()
                 restoreTask = nil
                 isRestoringRealLocation = false
@@ -2823,7 +2857,7 @@ public final class RelocViewModel: ObservableObject {
             maxDistanceMeters = 80.0
         }
 
-        let hasFreshSessionPackets = isAccessoryLocationConfirmed || snapshot.packetsAcknowledged >= 2
+        let hasFreshSessionPackets = snapshot.connectionPackets >= 2
         let confirmed = !snapshot.activeSentences.isEmpty
             && hasFreshSessionPackets
             && isFreshFix
@@ -2846,7 +2880,7 @@ public final class RelocViewModel: ObservableObject {
         if confirmed != isAccessoryLocationConfirmed {
             let wasConfirmed = isAccessoryLocationConfirmed
             isAccessoryLocationConfirmed = confirmed
-            session?.markCoreLocationConfirmed(confirmed)
+            session?.markCoreLocationConfirmed(confirmed, connection: snapshot.connectionNumber)
             if confirmed {
                 needsLocationServiceRefresh = false
                 lockWatchdogTask?.cancel()
@@ -2904,7 +2938,7 @@ public final class RelocViewModel: ObservableObject {
         }
         if isAccessoryLocationConfirmed {
             injectionPhase = .activeConfirmed
-        } else if !snapshot.activeSentences.isEmpty || snapshot.packetsAcknowledged > 0 {
+        } else if !snapshot.activeSentences.isEmpty || snapshot.connectionPackets > 0 {
             injectionPhase = .injectingPendingLock
         } else if snapshot.authenticated {
             injectionPhase = .waitingSubscription
@@ -2912,6 +2946,21 @@ public final class RelocViewModel: ObservableObject {
             injectionPhase = .connecting
         }
         updateLocationLiveActivity()
+    }
+
+    private func restoreLiveActivityOnActivation() {
+        liveRecoveryTask?.cancel()
+        guard let id = session?.id, snapshot.isRunning, snapshot.mode == .send,
+              backgroundLocationIndicatorEnabled else { return }
+        updateLocationLiveActivity(allowStart: true)
+        // ActivityKit may still be retiring the old activity during activation.
+        // Check again once the system has processed removals, using fresh state.
+        liveRecoveryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, let self, self.session?.id == id,
+                  UIApplication.shared.applicationState == .active else { return }
+            self.updateLocationLiveActivity(allowStart: true)
+        }
     }
 
     private func updateLocationLiveActivity(allowStart: Bool = false) {
@@ -2934,6 +2983,7 @@ public final class RelocViewModel: ObservableObject {
     }
 
     private func finishLocationLiveActivity(failed: Bool = false) {
+        liveRecoveryTask?.cancel()
         hasConfirmedLiveLocation = false
         if #available(iOS 16.2, *) {
             LocationLiveActivity.shared.finish(failed: failed && backgroundLocationIndicatorEnabled)
@@ -3292,13 +3342,24 @@ public final class RelocViewModel: ObservableObject {
 
     // MARK: - Shortcuts (App Intents) & URL Scheme Helpers
 
+    // URL commands and App Intents can overlap while a previous session is draining.
+    func beginShortcutCommand() -> UUID {
+        incomingURLTask?.cancel()
+        shortcutCommandID = UUID()
+        return shortcutCommandID
+    }
+
+    func isCurrentCommand(_ id: UUID) -> Bool {
+        !Task.isCancelled && shortcutCommandID == id
+    }
+
     public var isMFiSignerReady: Bool {
         mfiSigner != nil
     }
 
     /// Tears down an active session cleanly without launching real-GPS recovery so a Shortcut
     /// can immediately switch from a route/joystick session to a fixed favorite or another route.
-    private func stopSessionForImmediateSwitch() async {
+    private func stopSessionForImmediateSwitch(command: UUID) async {
         guard snapshot.isRunning else { return }
         cancelTriggerTasks()
         finishLocationLiveActivity()
@@ -3327,16 +3388,26 @@ public final class RelocViewModel: ObservableObject {
         resetDeadReckoningTracker()
         needsLocationServiceRefresh = false
         injectionPhase = .idle
+        store.saveInterruptedSession(nil)
+        interruptedSession = nil
         try? await Task.sleep(nanoseconds: 200_000_000)
+        // A stop can arrive while the old session is gone and the new one has yet to start.
+        if !isCurrentCommand(command), !snapshot.isRunning, !isRestoringRealLocation {
+            beginRealLocationRecovery()
+        }
     }
 
     /// Starts fixed-pin location injection (or live-updates coordinates if fixed mode is already active).
-    public func startFixedLocationFromShortcut(
+    func startFixedLocationFromShortcut(
+        command: UUID,
         wgsLocation: TargetLocation,
         name: String?,
         subtitle: String? = nil,
         resolveAltitude: Bool = false
     ) async {
+        guard isCurrentCommand(command) else { return }
+        cancelGeocoding()
+        cancelElevationResolution()
         let displayName = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? String(format: "%.5f, %.5f", wgsLocation.latitude, wgsLocation.longitude)
         let displaySubtitle = (subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
@@ -3354,7 +3425,8 @@ public final class RelocViewModel: ObservableObject {
         }
 
         if snapshot.isRunning {
-            await stopSessionForImmediateSwitch()
+            await stopSessionForImmediateSwitch(command: command)
+            guard isCurrentCommand(command), !snapshot.isRunning else { return }
         }
 
         controlMode = .fixed
@@ -3371,7 +3443,8 @@ public final class RelocViewModel: ObservableObject {
 
     /// Loads and starts a saved route by ID or name (used by App Intents and `reloc://route`).
     @discardableResult
-    public func startSavedRouteFromShortcut(
+    func startSavedRouteFromShortcut(
+        command: UUID,
         routeID: String? = nil,
         routeName: String? = nil,
         speedOverrideMps: Double? = nil
@@ -3391,10 +3464,11 @@ public final class RelocViewModel: ObservableObject {
             }
             return nil
         }()
-        guard let route = match else { return false }
+        guard isCurrentCommand(command), let route = match else { return false }
 
         if snapshot.isRunning {
-            await stopSessionForImmediateSwitch()
+            await stopSessionForImmediateSwitch(command: command)
+            guard isCurrentCommand(command), !snapshot.isRunning else { return false }
         }
         loadSavedRoute(route)
         if let overrideSpeed = speedOverrideMps, overrideSpeed.isFinite, overrideSpeed >= 0.3 {
@@ -3409,9 +3483,9 @@ public final class RelocViewModel: ObservableObject {
 
     /// Waits briefly until iAP2 MFi authentication finishes (or session errors/stops) before
     /// launching the Location Services cache-refresh transition.
-    public func waitForShortcutAuthReady(timeoutSeconds: TimeInterval = 2.5) async {
+    func waitForShortcutAuthReady(command: UUID, timeoutSeconds: TimeInterval = 2.5) async {
         let deadline = Date().addingTimeInterval(max(0.2, timeoutSeconds))
-        while Date() < deadline {
+        while isCurrentCommand(command), Date() < deadline {
             if !snapshot.isRunning || snapshot.lastError != nil || snapshot.authenticated {
                 break
             }
@@ -3447,9 +3521,9 @@ public final class RelocViewModel: ObservableObject {
         }
         let autoRefresh = (param("refresh")?.lowercased() ?? "1") != "0"
 
-        incomingURLTask?.cancel()
+        let command = beginShortcutCommand()
         incomingURLTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrentCommand(command) else { return }
             switch action {
             case "stop":
                 if self.snapshot.isRunning {
@@ -3484,15 +3558,16 @@ public final class RelocViewModel: ObservableObject {
                     altitude: parsedAlt ?? self.inspectedLocation.altitude
                 )
                 await self.startFixedLocationFromShortcut(
+                    command: command,
                     wgsLocation: loc,
                     name: param("name"),
                     subtitle: nil,
                     resolveAltitude: parsedAlt == nil
                 )
-                guard !Task.isCancelled else { return }
+                guard self.isCurrentCommand(command) else { return }
                 if autoRefresh {
-                    await self.waitForShortcutAuthReady(timeoutSeconds: 2.5)
-                    guard !Task.isCancelled else { return }
+                    await self.waitForShortcutAuthReady(command: command, timeoutSeconds: 2.5)
+                    guard self.isCurrentCommand(command) else { return }
                     if self.snapshot.isRunning {
                         self.launchOneTapLocationRefresh()
                     }
@@ -3500,18 +3575,19 @@ public final class RelocViewModel: ObservableObject {
             case "route":
                 let speedOverride = param("speed").flatMap(Double.init)
                 let started = await self.startSavedRouteFromShortcut(
+                    command: command,
                     routeID: param("id"),
                     routeName: param("name"),
                     speedOverrideMps: speedOverride
                 )
-                guard !Task.isCancelled else { return }
+                guard self.isCurrentCommand(command) else { return }
                 if !started {
                     self.alertMessage = L10n.tr("intent.error.route_not_found")
                     return
                 }
                 if autoRefresh {
-                    await self.waitForShortcutAuthReady(timeoutSeconds: 2.5)
-                    guard !Task.isCancelled else { return }
+                    await self.waitForShortcutAuthReady(command: command, timeoutSeconds: 2.5)
+                    guard self.isCurrentCommand(command) else { return }
                     if self.snapshot.isRunning {
                         self.launchOneTapLocationRefresh()
                     }
@@ -3537,14 +3613,15 @@ public final class RelocViewModel: ObservableObject {
                 }()
                 if let fav {
                     await self.startFixedLocationFromShortcut(
+                        command: command,
                         wgsLocation: TargetLocation(latitude: fav.latitude, longitude: fav.longitude, altitude: fav.altitude),
                         name: fav.name,
                         subtitle: fav.subtitle
                     )
-                    guard !Task.isCancelled else { return }
+                    guard self.isCurrentCommand(command) else { return }
                     if autoRefresh {
-                        await self.waitForShortcutAuthReady(timeoutSeconds: 2.5)
-                        guard !Task.isCancelled else { return }
+                        await self.waitForShortcutAuthReady(command: command, timeoutSeconds: 2.5)
+                        guard self.isCurrentCommand(command) else { return }
                         if self.snapshot.isRunning {
                             self.launchOneTapLocationRefresh()
                         }

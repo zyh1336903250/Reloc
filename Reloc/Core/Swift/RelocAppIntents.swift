@@ -176,7 +176,7 @@ public struct SavedRouteQuery: EntityStringQuery {
 @MainActor
 private func waitForForegroundWindow(timeoutSeconds: TimeInterval = 1.5) async {
     let activeDeadline = Date().addingTimeInterval(timeoutSeconds)
-    while UIApplication.shared.applicationState != .active && Date() < activeDeadline {
+    while !Task.isCancelled && UIApplication.shared.applicationState != .active && Date() < activeDeadline {
         try? await Task.sleep(nanoseconds: 50_000_000)
     }
 }
@@ -224,12 +224,16 @@ public struct StartFavoriteLocationIntent: AppIntent {
         }
 
         let loc = TargetLocation(latitude: place.latitude, longitude: place.longitude, altitude: place.altitude)
+        try Task.checkCancellation()
+        let command = vm.beginShortcutCommand()
         await vm.startFixedLocationFromShortcut(
+            command: command,
             wgsLocation: loc,
             name: place.name,
             subtitle: place.subtitle
         )
-        await vm.waitForShortcutAuthReady(timeoutSeconds: 2.5)
+        await vm.waitForShortcutAuthReady(command: command, timeoutSeconds: 2.5)
+        guard vm.isCurrentCommand(command) else { throw CancellationError() }
 
         if let err = vm.snapshot.lastError, !vm.snapshot.isRunning {
             throw RelocIntentError.sessionFailed(err)
@@ -237,13 +241,15 @@ public struct StartFavoriteLocationIntent: AppIntent {
 
         if showRefreshGuide || autoJumpToLocationServices {
             await waitForForegroundWindow()
+            guard vm.isCurrentCommand(command) else { throw CancellationError() }
         }
 
         if autoJumpToLocationServices {
             if #available(iOS 18.2, *) {
                 if showRefreshGuide {
                     vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                    guard vm.isCurrentCommand(command) else { throw CancellationError() }
                 }
                 return .result(
                     value: systemLocationServicesPrefsURL,
@@ -301,11 +307,15 @@ public struct StartSavedRouteIntent: AppIntent {
             throw RelocIntentError.locationPermissionDenied
         }
 
-        let started = await vm.startSavedRouteFromShortcut(routeID: route.id, routeName: route.name)
+        try Task.checkCancellation()
+        let command = vm.beginShortcutCommand()
+        let started = await vm.startSavedRouteFromShortcut(command: command, routeID: route.id, routeName: route.name)
+        guard vm.isCurrentCommand(command) else { throw CancellationError() }
         guard started else {
             throw RelocIntentError.routeNotFound
         }
-        await vm.waitForShortcutAuthReady(timeoutSeconds: 2.5)
+        await vm.waitForShortcutAuthReady(command: command, timeoutSeconds: 2.5)
+        guard vm.isCurrentCommand(command) else { throw CancellationError() }
 
         if let err = vm.snapshot.lastError, !vm.snapshot.isRunning {
             throw RelocIntentError.sessionFailed(err)
@@ -313,13 +323,15 @@ public struct StartSavedRouteIntent: AppIntent {
 
         if showRefreshGuide || autoJumpToLocationServices {
             await waitForForegroundWindow()
+            guard vm.isCurrentCommand(command) else { throw CancellationError() }
         }
 
         if autoJumpToLocationServices {
             if #available(iOS 18.2, *) {
                 if showRefreshGuide {
                     vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                    guard vm.isCurrentCommand(command) else { throw CancellationError() }
                 }
                 return .result(
                     value: systemLocationServicesPrefsURL,
@@ -403,13 +415,17 @@ public struct StartCoordinateIntent: AppIntent {
         let alt = altitude.flatMap { $0.isFinite ? min(50_000.0, max(-500.0, $0)) : nil } ?? vm.inspectedLocation.altitude
         let loc = TargetLocation(latitude: wgs.latitude, longitude: wgs.longitude, altitude: alt)
 
+        try Task.checkCancellation()
+        let command = vm.beginShortcutCommand()
         await vm.startFixedLocationFromShortcut(
+            command: command,
             wgsLocation: loc,
             name: placeName,
             subtitle: nil,
             resolveAltitude: altitude == nil
         )
-        await vm.waitForShortcutAuthReady(timeoutSeconds: 2.5)
+        await vm.waitForShortcutAuthReady(command: command, timeoutSeconds: 2.5)
+        guard vm.isCurrentCommand(command) else { throw CancellationError() }
 
         if let err = vm.snapshot.lastError, !vm.snapshot.isRunning {
             throw RelocIntentError.sessionFailed(err)
@@ -417,13 +433,15 @@ public struct StartCoordinateIntent: AppIntent {
 
         if showRefreshGuide || autoJumpToLocationServices {
             await waitForForegroundWindow()
+            guard vm.isCurrentCommand(command) else { throw CancellationError() }
         }
 
         if autoJumpToLocationServices {
             if #available(iOS 18.2, *) {
                 if showRefreshGuide {
                     vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                    guard vm.isCurrentCommand(command) else { throw CancellationError() }
                 }
                 return .result(
                     value: systemLocationServicesPrefsURL,
@@ -470,23 +488,27 @@ public struct StopLocationIntent: AppIntent {
     @MainActor
     public func perform() async throws -> some IntentResult & ReturnsValue<URL> & OpensIntent {
         let vm = RelocViewModel.shared
+        try Task.checkCancellation()
         let wasRunning = vm.snapshot.isRunning
         if wasRunning {
             vm.stopAndRestore()
         }
+        let command = vm.beginShortcutCommand()
         guard wasRunning || vm.isRestoringRealLocation || vm.needsRestoreLocationRefresh else {
             return .result(value: systemLocationServicesPrefsURL)
         }
 
         if showRefreshGuide || autoJumpToLocationServices {
             await waitForForegroundWindow()
+            guard vm.isCurrentCommand(command) else { throw CancellationError() }
         }
 
         if autoJumpToLocationServices {
             if #available(iOS 18.2, *) {
                 if showRefreshGuide {
                     vm.launchOneTapRestoreRefresh(skipAutoSettingsJump: true)
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                    guard vm.isCurrentCommand(command) else { throw CancellationError() }
                 }
                 return .result(
                     value: systemLocationServicesPrefsURL,

@@ -11,6 +11,14 @@ public struct LiveLocationTelemetry: Equatable, Sendable {
     public let isSimulatedBySoftware: Bool?
     public let isProducedByAccessory: Bool?
     public let timestamp: Date
+
+    func isFreshInternalFix(at now: Date, newerThan previous: Date?) -> Bool {
+        isProducedByAccessory == false && isSimulatedBySoftware == false
+            && horizontalAccuracy.isFinite && horizontalAccuracy >= 0
+            && (-90...90).contains(latitude) && (-180...180).contains(longitude)
+            && (-1...15).contains(now.timeIntervalSince(timestamp))
+            && timestamp > (previous ?? .distantPast)
+    }
 }
 
 /// Lightweight CoreLocation observer used for "fly to current location", live inspection of

@@ -492,18 +492,16 @@ public final class CredentialStore {
         return decoded
     }
 
-    public func saveSavedRoutes(_ routes: [SavedRoute]) {
-        guard let encoded = try? JSONEncoder().encode(routes) else { return }
+    /// A failed write must leave both the last good file and the visible list unchanged.
+    public func saveSavedRoutes(_ routes: [SavedRoute]) throws {
+        let encoded = try JSONEncoder().encode(routes)
         Self.savedRoutesLock.lock()
         defer { Self.savedRoutesLock.unlock() }
-        if let fileURL = Self.savedRoutesFileURL(),
-           (try? encoded.write(to: fileURL, options: .atomic)) != nil {
-            if defaults.object(forKey: Keys.savedRoutes) != nil {
-                defaults.removeObject(forKey: Keys.savedRoutes)
-            }
-        } else {
-            defaults.set(encoded, forKey: Keys.savedRoutes)
+        guard let fileURL = Self.savedRoutesFileURL() else {
+            throw CocoaError(.fileWriteUnknown)
         }
+        try encoded.write(to: fileURL, options: .atomic)
+        defaults.removeObject(forKey: Keys.savedRoutes)
     }
 
     // MARK: - Favorites, Recents (max 30), and Interrupted Session Recovery
@@ -581,22 +579,23 @@ public final class CredentialStore {
         }
     }
 
-    public func loadCachedRealLocation(maxAgeSeconds: TimeInterval = 24 * 3600) -> TargetLocation? {
+    func loadCachedRealLocation(maxAgeSeconds: TimeInterval = 24 * 3600) -> CachedRealLocationRecord? {
         guard let data = defaults.data(forKey: Keys.lastRealLocation),
               let rec = try? JSONDecoder().decode(CachedRealLocationRecord.self, from: data),
-              rec.latitude.isFinite, rec.longitude.isFinite,
-              abs(rec.savedAt.timeIntervalSinceNow) <= maxAgeSeconds else {
+              (-90...90).contains(rec.latitude), (-180...180).contains(rec.longitude), rec.altitude.isFinite,
+              (-maxAgeSeconds...1).contains(rec.savedAt.timeIntervalSinceNow) else {
             return nil
         }
-        return TargetLocation(latitude: rec.latitude, longitude: rec.longitude, altitude: rec.altitude)
+        return rec
     }
 
-    public func saveCachedRealLocation(_ location: TargetLocation) {
+    func saveCachedRealLocation(_ location: TargetLocation, timestamp: Date) {
         guard location.latitude.isFinite, location.longitude.isFinite else { return }
         let rec = CachedRealLocationRecord(
             latitude: location.latitude,
             longitude: location.longitude,
-            altitude: location.altitude.isFinite ? location.altitude : 10.0
+            altitude: location.altitude.isFinite ? location.altitude : 10.0,
+            savedAt: timestamp
         )
         if let data = try? JSONEncoder().encode(rec) {
             defaults.set(data, forKey: Keys.lastRealLocation)
@@ -676,6 +675,45 @@ public struct RelocBackupArchive: Codable, Equatable, Sendable {
         self.exportedAt = try c.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date()
         self.favorites = try c.decodeIfPresent([FavoriteLocation].self, forKey: .favorites) ?? []
         self.savedRoutes = try c.decodeIfPresent([SavedRoute].self, forKey: .savedRoutes) ?? []
+    }
+}
+
+/// Reserve exact matches for the whole import, including rows later in the archive.
+/// A fuzzy match updates the local item without breaking its existing Shortcuts ID.
+enum BackupMerge {
+    static func merge<Item: Equatable>(
+        _ local: [Item], with incoming: [Item], id: WritableKeyPath<Item, UUID>,
+        similar: (Item, Item) -> Bool
+    ) -> (items: [Item], added: Int, updated: Int) {
+        var items = local
+        var indices: [UUID: Int] = [:]
+        for i in items.indices {
+            if indices[items[i][keyPath: id]] != nil {
+                // Repair duplicates left by older imports without dropping any data.
+                items[i][keyPath: id] = UUID()
+            }
+            indices[items[i][keyPath: id]] = i
+        }
+        let reserved = Set(incoming.map { $0[keyPath: id] }).intersection(indices.keys)
+        var updated = Set<Int>()
+        for var item in incoming {
+            let key = item[keyPath: id]
+            let match = indices[key] ?? items.firstIndex {
+                !reserved.contains($0[keyPath: id]) && similar($0, item)
+            }
+            if let index = match {
+                indices[key] = index
+                item[keyPath: id] = items[index][keyPath: id]
+                if items[index] != item {
+                    items[index] = item
+                    if index < local.count { updated.insert(index) }
+                }
+            } else {
+                indices[key] = items.count
+                items.append(item)
+            }
+        }
+        return (items, items.count - local.count, updated.count)
     }
 }
 

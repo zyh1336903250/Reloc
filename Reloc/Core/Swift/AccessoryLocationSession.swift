@@ -23,6 +23,21 @@ public struct SessionSnapshot: Equatable, Sendable {
     public var authenticated: Bool = false
     public var activeSentences: [UInt16] = []
     public var packetsAcknowledged: Int = 0
+    // Keep lifetime diagnostics separate from proof of delivery on this connection.
+    var connectionNumber: UInt64 = 0
+    var connectionPackets = 0
+    var timedOutNormally = false
+
+    mutating func prepareForRetry(error: String?) {
+        connectionNumber &+= 1
+        connectionPackets = 0
+        linkReady = false
+        identified = false
+        authenticated = false
+        activeSentences = []
+        lastError = error
+    }
+
     public var lastError: String? = nil
 
     public init() {}
@@ -93,6 +108,7 @@ public final class AccessoryLocationSession {
     private var activeSocket: RLStreamSocket?
     private var activeVirtualTransport: RLVirtualAccessoryTransport?
     private var coreLocationConfirmed = false
+    private var activeConnectionNumber: UInt64 = 0
     private var microJitterEnabled = false
     private var fastBurstUntil: TimeInterval = 0
     private var pendingReconnectReason: String?
@@ -163,27 +179,25 @@ public final class AccessoryLocationSession {
     }
 
     /// Updates whether iOS CoreLocation has confirmed `isProducedByAccessory == true` for the target.
-    public func markCoreLocationConfirmed(_ confirmed: Bool) {
+    func markCoreLocationConfirmed(_ confirmed: Bool, connection: UInt64) {
         stateLock.lock()
+        guard connection == activeConnectionNumber, !cancelled else {
+            stateLock.unlock()
+            return
+        }
         coreLocationConfirmed = confirmed
+        // Keep a late confirmation from unlocking a driver after the retry has held it.
+        let routeChanged = confirmed ? trajectoryDriver?.releaseStartLock() : trajectoryDriver?.holdForRelock()
+        let joystickChanged = confirmed ? joystickDriver?.releaseStartLock() : joystickDriver?.holdForRelock()
         let sock = activeSocket
         stateLock.unlock()
-        if confirmed {
-            if trajectoryDriver?.releaseStartLock() == true {
-                emitEvent("trajectory_lock_released")
-            }
-            if joystickDriver?.releaseStartLock() == true {
-                emitEvent("joystick_lock_released")
-            }
-            sock?.nudge()
-        } else {
-            if trajectoryDriver?.holdForRelock() == true {
-                emitEvent("trajectory_held_for_relock")
-            }
-            if joystickDriver?.holdForRelock() == true {
-                emitEvent("joystick_held_for_relock")
-            }
+        if routeChanged == true {
+            emitEvent(confirmed ? "trajectory_lock_released" : "trajectory_held_for_relock")
         }
+        if joystickChanged == true {
+            emitEvent(confirmed ? "joystick_lock_released" : "joystick_held_for_relock")
+        }
+        if confirmed { sock?.nudge() }
     }
 
     public func setTrajectoryPaused(_ paused: Bool) {
@@ -366,11 +380,16 @@ public final class AccessoryLocationSession {
             var shouldReconnect = true
             var consecutiveFailures = 0
             while shouldReconnect && !self.isCancelled() {
-                if let wallDeadline, Date() >= wallDeadline { break }
+                if let wallDeadline, Date() >= wallDeadline {
+                    finalSnapshot.timedOutNormally = true
+                    finalSnapshot.lastError = nil
+                    break
+                }
                 self.sleepCondition.lock()
                 self.wakeReconnectRequested = false
                 self.sleepCondition.unlock()
                 var reconnectDelay: TimeInterval = 0.5
+                var retryError: String?
                 do {
                     let transport = try RLVirtualAccessoryTransport { [weak self] event, details in
                         self?.emitEvent(event, details: details)
@@ -391,8 +410,8 @@ public final class AccessoryLocationSession {
                         initialSnapshot: finalSnapshot, overallWallDeadline: wallDeadline, keepRunningOnExit: true
                     )
                     switch outcome {
-                    case .completed(let count):
-                        finalSnapshot.packetsAcknowledged = count
+                    case .completed(let finished):
+                        finalSnapshot = finished
                         shouldReconnect = false
                     case .fatalError(let message):
                         finalSnapshot.lastError = message
@@ -434,13 +453,20 @@ public final class AccessoryLocationSession {
                         finalSnapshot.lastError = message
                         shouldReconnect = false
                     } else {
-                        finalSnapshot.lastError = message
-                        self.onSnapshot(finalSnapshot)
+                        retryError = message
                         self.onReconnecting?()
                         reconnectDelay = min(30.0, 0.5 * pow(2.0, Double(min(consecutiveFailures - 1, 6))))
                     }
                 }
-                if shouldReconnect {
+                if shouldReconnect && !self.isCancelled() {
+                    finalSnapshot.prepareForRetry(error: retryError)
+                    self.stateLock.lock()
+                    self.activeConnectionNumber = finalSnapshot.connectionNumber
+                    self.coreLocationConfirmed = false
+                    self.trajectoryDriver?.holdForRelock()
+                    self.joystickDriver?.holdForRelock()
+                    self.stateLock.unlock()
+                    self.onSnapshot(finalSnapshot)
                     self.sleepCancellable(reconnectDelay, wallDeadline: wallDeadline)
                 }
             }
@@ -539,7 +565,7 @@ public final class AccessoryLocationSession {
     }
 
     private enum SocketRunOutcome {
-        case completed(packetCount: Int)
+        case completed(SessionSnapshot)
         case reconnectRequested(String, packetCount: Int)
         case recoverableError(String, didSendPackets: Bool, packetCount: Int)
         case fatalError(String)
@@ -574,6 +600,7 @@ public final class AccessoryLocationSession {
         var snapshot = initialSnapshot
         snapshot.isRunning = true
         snapshot.mode = configuration.mode
+        snapshot.lastError = nil
         let initialPacketCount = snapshot.packetsAcknowledged
         onSnapshot(snapshot)
 
@@ -586,6 +613,7 @@ public final class AccessoryLocationSession {
 
         stateLock.lock()
         activeLink = link
+        activeConnectionNumber = snapshot.connectionNumber
         activeSocket = socket
         coreLocationConfirmed = false
         stateLock.unlock()
@@ -617,6 +645,10 @@ public final class AccessoryLocationSession {
             var sawLocationStopped = false
 
             while !isCancelled() {
+                if let wallDeadline, Date() >= wallDeadline {
+                    snapshot.timedOutNormally = true
+                    break
+                }
                 if let reconnectReason = consumeReconnectReason() {
                     if snapshot.authenticated {
                         // Reset the transport directly so the last transmitted fix stays valid.
@@ -628,9 +660,6 @@ public final class AccessoryLocationSession {
                 }
 
                 let now = Self.monotonicNow
-                if let wallDeadline, Date() >= wallDeadline {
-                    break
-                }
                 if !(snapshot.authenticated && snapshot.identified) && now >= authDeadline {
                     throw IAP2LinkError.timeout("Accessory identification/authentication timed out")
                 }
@@ -745,6 +774,7 @@ public final class AccessoryLocationSession {
                     case 0xFFFC: // StopLocationInformation
                         sawLocationStopped = true
                         activeSentences.removeAll()
+                        snapshot.connectionPackets = 0
                         snapshot.activeSentences = []
                         onSnapshot(snapshot)
                         emitEvent("location_stopped")
@@ -755,6 +785,11 @@ public final class AccessoryLocationSession {
                     }
                 }
 
+                // The receive call can reach the deadline just as a frame becomes due.
+                if let wallDeadline, Date() >= wallDeadline {
+                    snapshot.timedOutNormally = true
+                    break
+                }
                 if configuration.mode == .send,
                    snapshot.identified,
                    snapshot.authenticated,
@@ -837,6 +872,7 @@ public final class AccessoryLocationSession {
                         }
                         let hadError = snapshot.lastError != nil
                         snapshot.packetsAcknowledged += 1
+                        snapshot.connectionPackets += 1
                         snapshot.lastError = nil
 
                         // During acquisition (unconfirmed), push every ACK to update the live status pill.
@@ -864,7 +900,7 @@ public final class AccessoryLocationSession {
                 }
             }
 
-            if isCancelled() && snapshot.authenticated {
+            if (isCancelled() || snapshot.timedOutNormally) && snapshot.authenticated && configuration.mode == .send {
                 // Step 1: Degrade cached accessory accuracy (HDOP 35.0) toward fallback real coordinate
                 // so indoor Wi-Fi/Cell positioning immediately outranks the accessory cache.
                 if !activeSentences.isEmpty {
@@ -914,7 +950,7 @@ public final class AccessoryLocationSession {
                 snapshot.isRunning = false
                 onSnapshot(snapshot)
             }
-            return .completed(packetCount: snapshot.packetsAcknowledged)
+            return .completed(snapshot)
         } catch {
             if isCancelled() {
                 emitEvent("stopped", details: ["reason": "user_cancelled"])
@@ -922,7 +958,7 @@ public final class AccessoryLocationSession {
                     snapshot.isRunning = false
                     onSnapshot(snapshot)
                 }
-                return .completed(packetCount: snapshot.packetsAcknowledged)
+                return .completed(snapshot)
             }
             let message = error.localizedDescription
             let isFatal = message.contains("0xAA04") || message.contains("Identification rejected")

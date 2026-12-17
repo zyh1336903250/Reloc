@@ -929,7 +929,7 @@ struct PlacesSheet: View {
                         .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     let trimmed = newRouteName.trimmingCharacters(in: .whitespacesAndNewlines)
                     Button {
-                        viewModel.saveCurrentRoute(name: trimmed)
+                        guard viewModel.saveCurrentRoute(name: trimmed) else { return }
                         newRouteName = ""
                         withAnimation(.easeInOut(duration: 0.2)) {
                             isQuickSaveRouteExpanded = false

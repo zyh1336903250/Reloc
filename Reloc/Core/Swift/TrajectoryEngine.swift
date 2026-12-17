@@ -434,6 +434,22 @@ public enum RouteGeometry {
     private static let earthRadiusMeters = 6_371_000.0
     public static let mpsToKnots = 1.9438444924406
 
+    /// Use the shorter arc between adjacent samples at the antimeridian.
+    static func longitudeDelta(from start: Double, to end: Double) -> Double {
+        let delta = end - start
+        return delta > 180 ? delta - 360 : (delta < -180 ? delta + 360 : delta)
+    }
+
+    static func interpolateLongitude(_ start: Double, _ end: Double, _ fraction: Double) -> Double {
+        let value = start + longitudeDelta(from: start, to: end) * fraction
+        return longitudeDelta(from: 0, to: value)
+    }
+
+    static func smoothedLongitude(_ prev: Double, _ current: Double, _ next: Double) -> Double {
+        let offset = longitudeDelta(from: current, to: prev) + longitudeDelta(from: current, to: next)
+        return longitudeDelta(from: 0, to: current + 0.25 * offset)
+    }
+
     public static func distanceMeters(from a: RoutePoint, to b: RoutePoint) -> Double {
         distanceMeters(lat1: a.latitude, lon1: a.longitude, lat2: b.latitude, lon2: b.longitude)
     }
@@ -520,7 +536,7 @@ public enum RouteGeometry {
                 let frac = seg > 1e-6 ? min(1.0, max(0.0, (targetDist - accum) / seg)) : 0.0
                 return RoutePoint(
                     latitude: a.latitude + (b.latitude - a.latitude) * frac,
-                    longitude: a.longitude + (b.longitude - a.longitude) * frac,
+                    longitude: RouteGeometry.interpolateLongitude(a.longitude, b.longitude, frac),
                     altitude: a.altitude + (b.altitude - a.altitude) * frac
                 )
             }
@@ -755,7 +771,7 @@ public enum RoadRoutePlanner {
             let t = Double(i) / Double(steps)
             fallback.append(RoutePoint(
                 latitude: start.latitude + (end.latitude - start.latitude) * t,
-                longitude: start.longitude + (end.longitude - start.longitude) * t,
+                longitude: RouteGeometry.interpolateLongitude(start.longitude, end.longitude, t),
                 altitude: start.altitude + (end.altitude - start.altitude) * t
             ))
         }
@@ -1031,7 +1047,7 @@ public enum FreehandRouteProcessor {
                 let t = Double(i) / Double(steps)
                 combined.append(RoutePoint(
                     latitude: anchorTail.latitude + (cleanedNew[0].latitude - anchorTail.latitude) * t,
-                    longitude: anchorTail.longitude + (cleanedNew[0].longitude - anchorTail.longitude) * t,
+                    longitude: RouteGeometry.interpolateLongitude(anchorTail.longitude, cleanedNew[0].longitude, t),
                     altitude: anchorTail.altitude + (cleanedNew[0].altitude - anchorTail.altitude) * t
                 ))
             }
@@ -1118,7 +1134,7 @@ public enum FreehandRouteProcessor {
                 let t = Double(i) / Double(steps)
                 ring.append(RoutePoint(
                     latitude: last.latitude + (first.latitude - last.latitude) * t,
-                    longitude: last.longitude + (first.longitude - last.longitude) * t,
+                    longitude: RouteGeometry.interpolateLongitude(last.longitude, first.longitude, t),
                     altitude: last.altitude + (first.altitude - last.altitude) * t
                 ))
             }
@@ -1149,7 +1165,7 @@ public enum FreehandRouteProcessor {
                     let nxt = ring[(i + 1) % n]
                     next[i] = RoutePoint(
                         latitude: 0.25 * prev.latitude + 0.50 * curr.latitude + 0.25 * nxt.latitude,
-                        longitude: 0.25 * prev.longitude + 0.50 * curr.longitude + 0.25 * nxt.longitude,
+                        longitude: RouteGeometry.smoothedLongitude(prev.longitude, curr.longitude, nxt.longitude),
                         altitude: 0.25 * prev.altitude + 0.50 * curr.altitude + 0.25 * nxt.altitude
                     )
                 }
@@ -1169,7 +1185,7 @@ public enum FreehandRouteProcessor {
                     let nxt = current[i + 1]
                     next[i] = RoutePoint(
                         latitude: 0.25 * prev.latitude + 0.50 * curr.latitude + 0.25 * nxt.latitude,
-                        longitude: 0.25 * prev.longitude + 0.50 * curr.longitude + 0.25 * nxt.longitude,
+                        longitude: RouteGeometry.smoothedLongitude(prev.longitude, curr.longitude, nxt.longitude),
                         altitude: 0.25 * prev.altitude + 0.50 * curr.altitude + 0.25 * nxt.altitude
                     )
                 }
@@ -1226,9 +1242,9 @@ public enum FreehandRouteProcessor {
 
         let ax = 0.0
         let ay = 0.0
-        let bx = (b.longitude - a.longitude) * metersPerLon
+        let bx = RouteGeometry.longitudeDelta(from: a.longitude, to: b.longitude) * metersPerLon
         let by = (b.latitude - a.latitude) * metersPerLat
-        let px = (p.longitude - a.longitude) * metersPerLon
+        let px = RouteGeometry.longitudeDelta(from: a.longitude, to: p.longitude) * metersPerLon
         let py = (p.latitude - a.latitude) * metersPerLat
 
         let dx = bx - ax
@@ -1255,12 +1271,12 @@ public enum FreehandRouteProcessor {
                 let b = current[i + 1]
                 let q = RoutePoint(
                     latitude: 0.75 * a.latitude + 0.25 * b.latitude,
-                    longitude: 0.75 * a.longitude + 0.25 * b.longitude,
+                    longitude: RouteGeometry.interpolateLongitude(a.longitude, b.longitude, 0.25),
                     altitude: 0.75 * a.altitude + 0.25 * b.altitude
                 )
                 let r = RoutePoint(
                     latitude: 0.25 * a.latitude + 0.75 * b.latitude,
-                    longitude: 0.25 * a.longitude + 0.75 * b.longitude,
+                    longitude: RouteGeometry.interpolateLongitude(a.longitude, b.longitude, 0.75),
                     altitude: 0.25 * a.altitude + 0.75 * b.altitude
                 )
                 if let prev = next.last, RouteGeometry.distanceMeters(from: prev, to: q) >= 0.8 {
@@ -1296,12 +1312,12 @@ public enum FreehandRouteProcessor {
                 let b = current[(i + 1) % count]
                 let q = RoutePoint(
                     latitude: 0.75 * a.latitude + 0.25 * b.latitude,
-                    longitude: 0.75 * a.longitude + 0.25 * b.longitude,
+                    longitude: RouteGeometry.interpolateLongitude(a.longitude, b.longitude, 0.25),
                     altitude: 0.75 * a.altitude + 0.25 * b.altitude
                 )
                 let r = RoutePoint(
                     latitude: 0.25 * a.latitude + 0.75 * b.latitude,
-                    longitude: 0.25 * a.longitude + 0.75 * b.longitude,
+                    longitude: RouteGeometry.interpolateLongitude(a.longitude, b.longitude, 0.75),
                     altitude: 0.25 * a.altitude + 0.75 * b.altitude
                 )
                 if let prev = next.last {
@@ -1358,7 +1374,7 @@ public enum FreehandRouteProcessor {
             let b = points[segIdx + 1]
             resampled.append(RoutePoint(
                 latitude: a.latitude + (b.latitude - a.latitude) * frac,
-                longitude: a.longitude + (b.longitude - a.longitude) * frac,
+                longitude: RouteGeometry.interpolateLongitude(a.longitude, b.longitude, frac),
                 altitude: a.altitude + (b.altitude - a.altitude) * frac
             ))
         }
@@ -1508,7 +1524,7 @@ public final class TrajectoryDriver: @unchecked Sendable {
         let b = cleaned[segIdx + 1]
         self.lastEmittedLocation = TargetLocation(
             latitude: a.latitude + (b.latitude - a.latitude) * frac,
-            longitude: a.longitude + (b.longitude - a.longitude) * frac,
+            longitude: RouteGeometry.interpolateLongitude(a.longitude, b.longitude, frac),
             altitude: a.altitude + (b.altitude - a.altitude) * frac,
             speedKnots: 0.0,
             courseDegrees: 0.0
@@ -1990,7 +2006,7 @@ public final class TrajectoryDriver: @unchecked Sendable {
         let a = points[segIdx]
         let b = points[segIdx + 1]
         let lat = a.latitude + (b.latitude - a.latitude) * t
-        let lon = a.longitude + (b.longitude - a.longitude) * t
+        let lon = RouteGeometry.interpolateLongitude(a.longitude, b.longitude, t)
         let alt = a.altitude + (b.altitude - a.altitude) * t
         let forwardBearing = segmentBearings[segIdx]
         let bearing = reversing ? (forwardBearing + 180.0).truncatingRemainder(dividingBy: 360.0) : forwardBearing
